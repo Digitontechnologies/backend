@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs'
 import { query, pool } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { addDays, kolkataToday, syncEnrollmentInvoice } from '../lib/autoInvoices.js'
+import { triggerPaymentReceiptEmail, triggerStudentRegistrationEmails } from '../lib/emailService.js'
 
 const router = Router()
 
@@ -231,12 +232,14 @@ router.post('/', async (req, res) => {
     }
 
     // Record initial payment if provided
+    let initialPaymentId = null
     if (initialPayment > 0 && enrollmentId) {
       const payRow = (await client.query(`
         INSERT INTO payments (student_id, payment_date, amount, method, remarks, status)
         VALUES ($1, $2, $3, $4, 'Initial payment', 'completed')
         RETURNING id
       `, [sRow.id, initialPaymentDate, initialPayment, (b.paymentMethod || 'cash').toLowerCase().replace(' ', '_')])).rows[0]
+      initialPaymentId = payRow.id
 
       // Allocate to first installment
       const inst = (await client.query(`SELECT id, amount_due FROM student_fee_installments WHERE enrollment_id = $1 ORDER BY installment_no LIMIT 1`, [enrollmentId])).rows[0]
@@ -265,6 +268,22 @@ router.post('/', async (req, res) => {
     }
 
     await client.query('COMMIT')
+    const totalFeesNum = Number(b.totalFees || 0)
+    const discountNum = Number(b.discount || 0)
+    const netNum = Math.max(0, totalFeesNum - discountNum)
+    triggerStudentRegistrationEmails({
+      studentId: studentNo,
+      name: fullName,
+      phone: b.phone,
+      email,
+      course: b.course || '',
+      batch: b.batch || '',
+      admissionDate: b.admissionDate || initialPaymentDate,
+      totalFee: netNum,
+      paid: initialPayment,
+      pending: Math.max(0, netNum - initialPayment),
+      initialPaymentId,
+    })
     res.status(201).json({ id: studentNo, _dbId: sRow.id })
   } catch (err) {
     await client.query('ROLLBACK')
@@ -423,6 +442,7 @@ router.post('/:id/payments', async (req, res) => {
     if (activeEnroll) await syncEnrollmentInvoice(client, activeEnroll.id)
 
     await client.query('COMMIT')
+    triggerPaymentReceiptEmail(payRow.id)
     res.status(201).json({ id: `PAY-${payRow.id}`, receiptNo })
   } catch (err) {
     await client.query('ROLLBACK')

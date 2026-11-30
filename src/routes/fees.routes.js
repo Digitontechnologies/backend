@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { query, pool } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { addDays, kolkataToday, syncEnrollmentInvoice } from '../lib/autoInvoices.js'
+import { triggerPaymentReceiptEmail } from '../lib/emailService.js'
 
 const router = Router()
 
@@ -214,6 +215,7 @@ router.post('/:id/collect', async (req, res) => {
     await syncEnrollmentInvoice(client, enrollmentId)
 
     await client.query('COMMIT')
+    triggerPaymentReceiptEmail(payRow.id)
     const newPaid = alreadyPaid + requestedAmount
     const newPending = Math.max(0, netFee - newPaid)
     const newStatus = newPending === 0 ? 'Paid' : newPaid > 0 ? 'Partially Paid' : 'Pending'
@@ -336,6 +338,7 @@ router.post('/', async (req, res) => {
     `, [student.id, courseId])).rows[0]
 
     let enrollmentId
+    let newPayment = null
     if (existingEnrollment) {
       enrollmentId = existingEnrollment.id
       await client.query(
@@ -374,7 +377,7 @@ router.post('/', async (req, res) => {
       )).rows[0]
       const currentPaid = Number(paidSumRow.total_paid || 0)
       if (paidAmount > currentPaid) {
-        await recordPaymentAndReceipt(client, {
+        newPayment = await recordPaymentAndReceipt(client, {
           studentId: student.id,
           enrollmentId,
           amount: Math.min(paidAmount - currentPaid, Math.max(0, totalFee - currentPaid)),
@@ -396,7 +399,7 @@ router.post('/', async (req, res) => {
       `, [enrollmentId, dueDate, totalFee])
 
       if (paidAmount > 0) {
-        await recordPaymentAndReceipt(client, {
+        newPayment = await recordPaymentAndReceipt(client, {
           studentId: student.id,
           enrollmentId,
           amount: Math.min(paidAmount, totalFee),
@@ -409,6 +412,7 @@ router.post('/', async (req, res) => {
     await syncEnrollmentInvoice(client, enrollmentId)
 
     await client.query('COMMIT')
+    if (newPayment?.paymentId) triggerPaymentReceiptEmail(newPayment.paymentId)
     res.status(201).json({ id: `FEE-${enrollmentId}`, _enrollmentId: enrollmentId })
   } catch (err) {
     await client.query('ROLLBACK')
@@ -458,6 +462,7 @@ router.put('/:id', async (req, res) => {
       )
     }
 
+    let newPayment = null
     if (b.paid !== undefined) {
       const paidAmount = Math.max(0, Number(b.paid))
       const paidSumRow = (await client.query(
@@ -466,7 +471,7 @@ router.put('/:id', async (req, res) => {
       )).rows[0]
       const currentPaid = Number(paidSumRow.total_paid || 0)
       if (paidAmount > currentPaid) {
-        await recordPaymentAndReceipt(client, {
+        newPayment = await recordPaymentAndReceipt(client, {
           studentId: enrollment.student_id,
           enrollmentId,
           amount: Math.min(paidAmount - currentPaid, Math.max(0, totalFee - currentPaid)),
@@ -479,6 +484,7 @@ router.put('/:id', async (req, res) => {
     await syncEnrollmentInvoice(client, enrollmentId)
 
     await client.query('COMMIT')
+    if (newPayment?.paymentId) triggerPaymentReceiptEmail(newPayment.paymentId)
     res.json({ ok: true })
   } catch (err) {
     await client.query('ROLLBACK')

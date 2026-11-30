@@ -15,6 +15,9 @@ export const env = {
   databaseUrl: process.env.DATABASE_URL || '',
   corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
     .split(',').map((s) => s.trim()).filter(Boolean),
+  resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
+  emailFrom: (process.env.EMAIL_FROM || 'Digiton Technologies <info@digitontechnologies.com>').trim(),
+  adminNotificationEmail: (process.env.ADMIN_NOTIFICATION_EMAIL || 'info@digitontechnologies.com').trim(),
 }
 
 /** Returns a list of configuration problems (empty = OK). Never exposes credentials. */

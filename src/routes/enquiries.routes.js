@@ -5,6 +5,7 @@ import { query, pool } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { ensureEnquirySchema } from '../lib/enquirySchema.js'
 import { addDays, kolkataToday } from '../lib/autoInvoices.js'
+import { triggerEnquiryEmails, triggerStudentRegistrationEmails } from '../lib/emailService.js'
 
 const router = Router()
 const titleCase = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : s
@@ -98,7 +99,17 @@ router.post('/', async (req, res) => {
     (b.status || 'new').toLowerCase().replace(/[\s-]+/g, '_'),
     b.notes || null,
   ]))[0]
-  res.status(201).json({ id: `ENQ-${row.id}`, _dbId: row.id })
+  const enquiryId = `ENQ-${row.id}`
+  triggerEnquiryEmails({
+    enquiryId,
+    name: b.name,
+    phone: b.phone,
+    email: b.email || '',
+    course: b.course || '',
+    purpose: b.purpose || 'Training',
+    source: b.source || 'Walk-in',
+  })
+  res.status(201).json({ id: enquiryId, _dbId: row.id })
 })
 
 router.put('/:id', async (req, res) => {
@@ -247,12 +258,14 @@ router.post('/:id/approve-admit', async (req, res) => {
     `, [eRow.id, nextDueDate, totalFee, initialPaid, instStatus])).rows[0]
 
     let receiptNo = null
+    let initialPaymentId = null
     if (initialPaid > 0) {
       const payRow = (await client.query(`
         INSERT INTO payments (student_id, payment_date, amount, method, remarks, status)
         VALUES ($1,$2,$3,$4,'Initial admission payment','completed')
         RETURNING id
       `, [sRow.id, paymentDate, initialPaid, paymentMethod])).rows[0]
+      initialPaymentId = payRow.id
 
       await client.query(
         `INSERT INTO payment_allocations (payment_id, installment_id, amount) VALUES ($1,$2,$3)`,
@@ -280,6 +293,19 @@ router.post('/:id/approve-admit', async (req, res) => {
     )
 
     await client.query('COMMIT')
+    triggerStudentRegistrationEmails({
+      studentId: studentNo,
+      name: fullName,
+      phone,
+      email,
+      course: b.course,
+      batch: b.batch,
+      admissionDate: paymentDate,
+      totalFee,
+      paid: initialPaid,
+      pending: Math.max(0, totalFee - initialPaid),
+      initialPaymentId,
+    })
     res.status(201).json({
       ok: true,
       studentId: studentNo,

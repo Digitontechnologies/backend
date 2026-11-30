@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { query } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { ensureEnquirySchema } from '../lib/enquirySchema.js'
+import { triggerEnquiryEmails } from '../lib/emailService.js'
 
 const router = Router()
 
@@ -97,8 +98,19 @@ router.post('/enquiries', async (req, res) => {
     source, referralName || null, rawPhoto || null, declarationAccepted,
   ]))[0]
 
+  const enquiryId = `ENQ-${row.id}`
+  triggerEnquiryEmails({
+    enquiryId,
+    name,
+    phone,
+    email,
+    course: courseInterest,
+    purpose,
+    source: sourceRaw,
+  })
+
   res.status(201).json({
-    id: `ENQ-${row.id}`,
+    id: enquiryId,
     status: 'New',
     message: 'Enquiry submitted successfully',
   })

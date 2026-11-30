@@ -4,6 +4,7 @@ import { configProblems, env } from '../config/env.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
 import { getAppSettings, saveAppSettings } from '../lib/settings.js'
+import { ensureEmailLogsTable } from '../lib/emailService.js'
 
 const router = Router()
 
@@ -51,6 +52,18 @@ router.get('/settings', requireAuth, async (_req, res) => {
 router.put('/settings', requireAuth, requireRole('admin'), async (req, res) => {
   const { receiptTerms, branchName } = req.body || {}
   res.json(await saveAppSettings({ receiptTerms, branchName }))
+})
+
+// GET /api/email-logs — inspect recent automated email delivery logs (admin only)
+router.get('/email-logs', requireAuth, requireRole('admin'), async (_req, res) => {
+  await ensureEmailLogsTable()
+  const rows = await query(
+    `SELECT id, event_key, email_type, recipient, subject, status, provider_id, attempts, last_error, sent_at, created_at
+       FROM email_logs
+      ORDER BY created_at DESC
+      LIMIT 100`,
+  )
+  res.json(rows)
 })
 
 export default router
