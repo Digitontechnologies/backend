@@ -212,6 +212,14 @@ router.post('/:id/collect', async (req, res) => {
       VALUES ($1, $2, $3, $4, 'issued')
     `, [receiptNo, payRow.id, enrollment.student_id, requestedAmount])
 
+    // If partial payment remains, set next due date to 14 days after this payment
+    if (alreadyPaid + requestedAmount < netFee) {
+      await client.query(
+        `UPDATE student_fee_installments SET due_date = $1 WHERE enrollment_id = $2 AND status IN ('pending', 'partial', 'overdue')`,
+        [addDays(payDate, 14), enrollmentId],
+      )
+    }
+
     await syncEnrollmentInvoice(client, enrollmentId)
 
     await client.query('COMMIT')

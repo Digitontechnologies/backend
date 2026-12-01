@@ -4,7 +4,7 @@ import bcrypt from 'bcryptjs'
 import { query, pool } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { ensureEnquirySchema } from '../lib/enquirySchema.js'
-import { addDays, kolkataToday } from '../lib/autoInvoices.js'
+import { addDays, kolkataToday, syncEnrollmentInvoice } from '../lib/autoInvoices.js'
 import { triggerEnquiryEmails, triggerStudentRegistrationEmails } from '../lib/emailService.js'
 
 const router = Router()
@@ -183,6 +183,9 @@ router.post('/:id/approve-admit', async (req, res) => {
     if (!course) throw new HttpError(400, `Course "${b.course}" not found`, 'INVALID_COURSE')
 
     const batch = (await client.query(
+      `SELECT id FROM batches WHERE name = $1 AND course_id = $2 LIMIT 1`,
+      [b.batch, course.id],
+    )).rows[0] ?? (await client.query(
       `SELECT id FROM batches WHERE name = $1 LIMIT 1`,
       [b.batch],
     )).rows[0]
@@ -291,6 +294,8 @@ router.post('/:id/approve-admit', async (req, res) => {
       `UPDATE enquiries SET status = 'approved', converted_student_id = $1, course_id = $2 WHERE id = $3`,
       [sRow.id, course.id, dbId],
     )
+
+    await syncEnrollmentInvoice(client, eRow.id)
 
     await client.query('COMMIT')
     triggerStudentRegistrationEmails({

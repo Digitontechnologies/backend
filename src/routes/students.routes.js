@@ -209,7 +209,12 @@ router.post('/', async (req, res) => {
     let enrollmentId = null
     if (b.course && b.batch) {
       const course = (await client.query(`SELECT id FROM courses WHERE name = $1 AND deleted_at IS NULL`, [b.course])).rows[0]
-      const batch = (await client.query(`SELECT id FROM batches WHERE name = $1`, [b.batch])).rows[0]
+      const batch = course
+        ? (await client.query(
+            `SELECT id FROM batches WHERE name = $1 AND course_id = $2 LIMIT 1`,
+            [b.batch, course.id],
+          )).rows[0] ?? (await client.query(`SELECT id FROM batches WHERE name = $1 LIMIT 1`, [b.batch])).rows[0]
+        : null
       if (course && batch) {
         const eRow = (await client.query(`
           INSERT INTO enrollments (student_id, course_id, batch_id, enrolled_on, total_fee, discount_amount, status)
@@ -266,6 +271,8 @@ router.post('/', async (req, res) => {
         VALUES ($1, $2, $3, $4, 'issued')
       `, [receiptNo, payRow.id, sRow.id, initialPayment])
     }
+
+    if (enrollmentId) await syncEnrollmentInvoice(client, enrollmentId)
 
     await client.query('COMMIT')
     const totalFeesNum = Number(b.totalFees || 0)
@@ -332,7 +339,7 @@ router.put('/:id', async (req, res) => {
     // Update active enrollment if course, batch, or fees are provided
     if (b.course || b.batch || b.totalFees !== undefined || b.discount !== undefined) {
       const activeEnrollment = (await client.query(
-        `SELECT id, total_fee, discount_amount FROM enrollments WHERE student_id = $1 AND status = 'active' ORDER BY id DESC LIMIT 1`,
+        `SELECT id, course_id, total_fee, discount_amount FROM enrollments WHERE student_id = $1 AND status = 'active' ORDER BY id DESC LIMIT 1`,
         [studentDbId],
       )).rows[0]
 
@@ -343,7 +350,11 @@ router.put('/:id', async (req, res) => {
         if (cRow) courseId = cRow.id
       }
       if (b.batch) {
-        const bRow = (await client.query(`SELECT id FROM batches WHERE name = $1`, [b.batch])).rows[0]
+        const effCourseId = courseId ?? activeEnrollment?.course_id ?? null
+        const bRow = effCourseId
+          ? (await client.query(`SELECT id FROM batches WHERE name = $1 AND course_id = $2 LIMIT 1`, [b.batch, effCourseId])).rows[0]
+            ?? (await client.query(`SELECT id FROM batches WHERE name = $1 LIMIT 1`, [b.batch])).rows[0]
+          : (await client.query(`SELECT id FROM batches WHERE name = $1 LIMIT 1`, [b.batch])).rows[0]
         if (bRow) batchId = bRow.id
       }
 
@@ -434,12 +445,18 @@ router.post('/:id/payments', async (req, res) => {
       VALUES ($1, $2, $3, $4, 'issued')
     `, [receiptNo, payRow.id, student.id, Number(b.amount)])
 
-    // Sync any existing invoice for the student's active enrollment
+    // Sync any existing invoice for the student's active enrollment & update 14-day due date if still pending
     const activeEnroll = (await client.query(
       `SELECT id FROM enrollments WHERE student_id = $1 AND status = 'active' ORDER BY id DESC LIMIT 1`,
       [student.id],
     )).rows[0]
-    if (activeEnroll) await syncEnrollmentInvoice(client, activeEnroll.id)
+    if (activeEnroll) {
+      await client.query(
+        `UPDATE student_fee_installments SET due_date = $1 WHERE enrollment_id = $2 AND status IN ('pending', 'partial', 'overdue')`,
+        [addDays(b.date || kolkataToday(), 14), activeEnroll.id],
+      )
+      await syncEnrollmentInvoice(client, activeEnroll.id)
+    }
 
     await client.query('COMMIT')
     triggerPaymentReceiptEmail(payRow.id)

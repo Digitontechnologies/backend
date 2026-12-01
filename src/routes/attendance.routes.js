@@ -83,7 +83,14 @@ router.post('/students', async (req, res) => {
         `SELECT id FROM students WHERE student_no = $1 AND deleted_at IS NULL AND (admission_date IS NULL OR admission_date <= $2::date)`,
         [r.studentNo, date],
       )).rows[0]
-      const batch = (await client.query(`SELECT id FROM batches WHERE name = $1`, [r.batchName])).rows[0]
+      const batch = (await client.query(
+        `SELECT b.id
+           FROM enrollments e
+           JOIN batches b ON b.id = e.batch_id
+          WHERE e.student_id = $1 AND b.name = $2 AND e.status IN ('active','completed')
+          LIMIT 1`,
+        [student.id, r.batchName],
+      )).rows[0] ?? (await client.query(`SELECT id FROM batches WHERE name = $1 LIMIT 1`, [r.batchName])).rows[0]
       if (!student || !batch) continue
 
       await client.query(`
@@ -142,7 +149,7 @@ router.post('/staff', async (req, res) => {
 // ── GET /api/attendance/batches ───────────────────────────────────────────────
 // Returns batch names for the filter dropdown.
 router.get('/batches', async (_req, res) => {
-  const rows = await query(`SELECT name FROM batches ORDER BY name`)
+  const rows = await query(`SELECT DISTINCT name FROM batches ORDER BY name`)
   res.json(rows.map((r) => r.name))
 })
 

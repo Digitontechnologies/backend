@@ -32,7 +32,7 @@ router.get('/', async (_req, res) => {
   const rows = await query(`
     SELECT b.*,
            c.name AS course_name,
-           (SELECT COUNT(*) FROM enrollments e WHERE e.batch_id = b.id AND e.status IN ('active','completed'))::int AS enrolled_count
+           (SELECT COUNT(*) FROM enrollments e JOIN students s ON s.id = e.student_id WHERE e.batch_id = b.id AND e.status IN ('active','completed') AND s.deleted_at IS NULL)::int AS enrolled_count
       FROM batches b
       LEFT JOIN courses c ON c.id = b.course_id
      ORDER BY b.start_date DESC
@@ -44,7 +44,7 @@ router.get('/:id', async (req, res) => {
   const rows = await query(`
     SELECT b.*,
            c.name AS course_name,
-           (SELECT COUNT(*) FROM enrollments e WHERE e.batch_id = b.id AND e.status IN ('active','completed'))::int AS enrolled_count
+           (SELECT COUNT(*) FROM enrollments e JOIN students s ON s.id = e.student_id WHERE e.batch_id = b.id AND e.status IN ('active','completed') AND s.deleted_at IS NULL)::int AS enrolled_count
       FROM batches b
       LEFT JOIN courses c ON c.id = b.course_id
      WHERE b.code = $1
