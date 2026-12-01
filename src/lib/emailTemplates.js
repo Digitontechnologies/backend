@@ -1,3 +1,5 @@
+const LOGO_URL = (process.env.LOGO_URL || 'https://student-frontend-rouge.vercel.app/digiton-logo.png').trim()
+
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN')}`
 const esc = (s) =>
   String(s ?? '')
@@ -23,12 +25,11 @@ function wrapLayout({ title, badge, bodyHtml }) {
             <td style="height:5px;background-color:#00BF63;font-size:0;line-height:0;">&nbsp;</td>
           </tr>
           <tr>
-            <td style="padding:24px 28px 18px 28px;border-bottom:1px solid #E7EAF0;">
+            <td style="padding:22px 28px 18px 28px;border-bottom:1px solid #E7EAF0;">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td style="font-size:20px;font-weight:800;letter-spacing:-0.4px;color:#00BF63;">
-                    Digiton<span style="color:#172033;">.</span>
-                    <div style="font-size:10px;font-weight:600;letter-spacing:1.6px;color:#667085;text-transform:uppercase;margin-top:2px;">Technologies</div>
+                  <td>
+                    <img src="${esc(LOGO_URL)}" alt="Digiton Technologies" height="38" style="display:block;height:38px;width:auto;border:0;" />
                   </td>
                   <td align="right">
                     <span style="display:inline-block;background-color:#E8F8F0;color:#00A956;font-size:11px;font-weight:700;padding:5px 12px;border-radius:999px;text-transform:uppercase;letter-spacing:0.6px;">
@@ -45,10 +46,11 @@ function wrapLayout({ title, badge, bodyHtml }) {
             </td>
           </tr>
           <tr>
-            <td style="padding:18px 28px;background-color:#F6F8FC;border-top:1px solid #E7EAF0;font-size:12px;color:#667085;line-height:1.5;">
-              <strong style="color:#172033;">Digiton Technologies</strong><br />
-              Support &amp; Administration: <a href="mailto:info@digitontechnologies.com" style="color:#00A956;text-decoration:none;">info@digitontechnologies.com</a><br />
-              This is an automated message. Please keep this email for your records.
+            <td style="padding:18px 28px;background-color:#F6F8FC;border-top:1px solid #E7EAF0;font-size:12px;color:#667085;line-height:1.6;">
+              <strong style="color:#172033;font-size:13px;">Digiton Technologies</strong><br />
+              Email: <a href="mailto:info@digitontechnologies.com" style="color:#00A956;text-decoration:none;">info@digitontechnologies.com</a><br />
+              Phone: <a href="tel:04442035371" style="color:#172033;text-decoration:none;">044 42035371</a><br />
+              Website: <a href="https://digitontechnologies.com" style="color:#00A956;text-decoration:none;">digitontechnologies.com</a>
             </td>
           </tr>
         </table>

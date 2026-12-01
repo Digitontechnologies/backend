@@ -3,6 +3,7 @@ import { query, pool } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { addDays, kolkataToday, syncEnrollmentInvoice } from '../lib/autoInvoices.js'
 import { triggerPaymentReceiptEmail } from '../lib/emailService.js'
+import { broadcastEvent, createAdminNotification } from '../lib/realtime.js'
 
 const router = Router()
 
@@ -224,6 +225,13 @@ router.post('/:id/collect', async (req, res) => {
 
     await client.query('COMMIT')
     triggerPaymentReceiptEmail(payRow.id)
+    void createAdminNotification({
+      type: 'fee',
+      title: 'Fee Payment Received',
+      body: `₹${requestedAmount.toLocaleString('en-IN')} collected (${receiptNo})`,
+      link: '/fees',
+    })
+    broadcastEvent('fee_updated', { feeId: `FEE-${enrollmentId}` })
     const newPaid = alreadyPaid + requestedAmount
     const newPending = Math.max(0, netFee - newPaid)
     const newStatus = newPending === 0 ? 'Paid' : newPaid > 0 ? 'Partially Paid' : 'Pending'

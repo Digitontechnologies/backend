@@ -9,7 +9,10 @@ import { HttpError } from './errorHandler.js'
  */
 export async function requireAuth(req, _res, next) {
   const header = req.headers.authorization || ''
-  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : ''
+  const queryToken = req.method === 'GET' && req.originalUrl.startsWith('/api/notifications/stream')
+    ? String(req.query?.token || '').trim()
+    : ''
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : queryToken
   if (!token) {
     return next(new HttpError(401, 'Authentication required', 'UNAUTHORIZED'))
   }

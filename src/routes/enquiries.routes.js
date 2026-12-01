@@ -6,6 +6,7 @@ import { HttpError } from '../middleware/errorHandler.js'
 import { ensureEnquirySchema } from '../lib/enquirySchema.js'
 import { addDays, kolkataToday, syncEnrollmentInvoice } from '../lib/autoInvoices.js'
 import { triggerEnquiryEmails, triggerStudentRegistrationEmails } from '../lib/emailService.js'
+import { broadcastEvent, createAdminNotification } from '../lib/realtime.js'
 
 const router = Router()
 const titleCase = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : s
@@ -109,6 +110,13 @@ router.post('/', async (req, res) => {
     purpose: b.purpose || 'Training',
     source: b.source || 'Walk-in',
   })
+  void createAdminNotification({
+    type: 'enquiry',
+    title: 'New Enquiry Received',
+    body: `${b.name} (${enquiryId}) – Interested in ${b.course || 'Training'}`,
+    link: '/enquiries',
+  })
+  broadcastEvent('enquiry_created', { id: enquiryId })
   res.status(201).json({ id: enquiryId, _dbId: row.id })
 })
 
@@ -311,6 +319,22 @@ router.post('/:id/approve-admit', async (req, res) => {
       pending: Math.max(0, totalFee - initialPaid),
       initialPaymentId,
     })
+    void createAdminNotification({
+      type: 'system',
+      title: 'New Student Registered',
+      body: `${fullName} (${studentNo}) admitted to ${b.course}`,
+      link: `/students/${studentNo}`,
+    })
+    if (initialPaid > 0) {
+      void createAdminNotification({
+        type: 'fee',
+        title: 'Fee Payment Received',
+        body: `₹${initialPaid.toLocaleString('en-IN')} received from ${fullName} (${receiptNo || studentNo})`,
+        link: '/fees',
+      })
+    }
+    broadcastEvent('enquiry_updated', { id: `ENQ-${dbId}`, status: 'Approved' })
+    broadcastEvent('student_created', { id: studentNo })
     res.status(201).json({
       ok: true,
       studentId: studentNo,

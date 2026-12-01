@@ -5,6 +5,7 @@ import { query, pool } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { addDays, kolkataToday, syncEnrollmentInvoice } from '../lib/autoInvoices.js'
 import { triggerPaymentReceiptEmail, triggerStudentRegistrationEmails } from '../lib/emailService.js'
+import { broadcastEvent, createAdminNotification } from '../lib/realtime.js'
 
 const router = Router()
 
@@ -291,6 +292,21 @@ router.post('/', async (req, res) => {
       pending: Math.max(0, netNum - initialPayment),
       initialPaymentId,
     })
+    void createAdminNotification({
+      type: 'system',
+      title: 'New Student Registered',
+      body: `${fullName} (${studentNo})${b.course ? ` – ${b.course}` : ''}`,
+      link: `/students/${studentNo}`,
+    })
+    if (initialPayment > 0) {
+      void createAdminNotification({
+        type: 'fee',
+        title: 'Fee Payment Received',
+        body: `₹${initialPayment.toLocaleString('en-IN')} received from ${fullName} (${studentNo})`,
+        link: '/fees',
+      })
+    }
+    broadcastEvent('student_created', { id: studentNo })
     res.status(201).json({ id: studentNo, _dbId: sRow.id })
   } catch (err) {
     await client.query('ROLLBACK')
@@ -460,6 +476,13 @@ router.post('/:id/payments', async (req, res) => {
 
     await client.query('COMMIT')
     triggerPaymentReceiptEmail(payRow.id)
+    void createAdminNotification({
+      type: 'fee',
+      title: 'Fee Payment Received',
+      body: `₹${Number(b.amount).toLocaleString('en-IN')} received from ${student.first_name || req.params.id} (${receiptNo})`,
+      link: '/fees',
+    })
+    broadcastEvent('fee_updated', { studentId: req.params.id })
     res.status(201).json({ id: `PAY-${payRow.id}`, receiptNo })
   } catch (err) {
     await client.query('ROLLBACK')

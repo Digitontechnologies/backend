@@ -1,8 +1,20 @@
 import { Router } from 'express'
 import { query } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
+import { addSseClient, broadcastEvent } from '../lib/realtime.js'
 
 const router = Router()
+
+// GET /api/notifications/stream — real-time Server-Sent Events for admin UI
+router.get('/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream')
+  res.setHeader('Cache-Control', 'no-cache, no-transform')
+  res.setHeader('Connection', 'keep-alive')
+  res.setHeader('X-Accel-Buffering', 'no')
+  res.flushHeaders?.()
+  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`)
+  addSseClient(res)
+})
 
 function shape(r) {
   return {
@@ -38,11 +50,13 @@ router.put('/:id/read', async (req, res) => {
   const dbId = (req.params.id || '').replace('n', '')
   const result = await query(`UPDATE notifications SET is_read = TRUE WHERE id = $1 RETURNING id`, [dbId])
   if (!result.length) throw new HttpError(404, 'Notification not found', 'NOT_FOUND')
+  broadcastEvent('notification_read', { id: req.params.id })
   res.json({ ok: true })
 })
 
 router.put('/mark-all-read', async (_req, res) => {
   await query(`UPDATE notifications SET is_read = TRUE WHERE is_read = FALSE`)
+  broadcastEvent('notification_read', { all: true })
   res.json({ ok: true })
 })
 

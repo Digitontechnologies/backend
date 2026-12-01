@@ -3,6 +3,7 @@ import { query } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { ensureEnquirySchema } from '../lib/enquirySchema.js'
 import { triggerEnquiryEmails } from '../lib/emailService.js'
+import { broadcastEvent, createAdminNotification } from '../lib/realtime.js'
 
 const router = Router()
 
@@ -108,6 +109,13 @@ router.post('/enquiries', async (req, res) => {
     purpose,
     source: sourceRaw,
   })
+  void createAdminNotification({
+    type: 'enquiry',
+    title: 'New Enquiry Received',
+    body: `${name} (${enquiryId}) – Interested in ${courseInterest}`,
+    link: '/enquiries',
+  })
+  broadcastEvent('enquiry_created', { id: enquiryId, name, course: courseInterest })
 
   res.status(201).json({
     id: enquiryId,

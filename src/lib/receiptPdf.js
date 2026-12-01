@@ -1,10 +1,22 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import PDFDocument from 'pdfkit'
 import { query } from '../config/db.js'
 import { getAppSettings } from './settings.js'
 
+const here = path.dirname(fileURLToPath(import.meta.url))
+const LOGO_PATH = path.resolve(here, '../assets/digiton-logo.png')
+
 const fmtMethod = (m) => {
   const map = { upi: 'UPI', cash: 'Cash', card: 'Card', bank_transfer: 'Bank Transfer', cheque: 'Cheque', online: 'Online' }
   return map[(m || '').toLowerCase()] ?? (m ? m.charAt(0).toUpperCase() + m.slice(1) : 'Cash')
+}
+const fmtDate = (iso) => {
+  if (!iso) return '—'
+  const dt = new Date(`${String(iso).slice(0, 10)}T00:00:00Z`)
+  if (Number.isNaN(dt.getTime())) return String(iso)
+  return dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
 const money = (n) => `Rs. ${Number(n || 0).toLocaleString('en-IN')}`
 
@@ -30,8 +42,8 @@ function amountInWords(amount) {
 }
 
 /**
- * Fetches confirmed payment & receipt data from PostgreSQL and builds an A4 PDF Buffer.
- * Returns `{ receiptNo, paymentId, buffer, detail }` or `null` if payment not found.
+ * Fetches confirmed payment & receipt data from PostgreSQL and builds an A4 PDF Buffer
+ * matching the website FeeReceipt layout, branding, calculations, and footer.
  */
 export async function generatePaymentReceiptPdf(paymentNumericId) {
   const payRows = await query(`
@@ -104,121 +116,152 @@ export async function generatePaymentReceiptPdf(paymentNumericId) {
   }
 
   const buffer = await new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 40 })
+    const doc = new PDFDocument({ size: 'A4', margin: 36 })
     const chunks = []
     doc.on('data', (c) => chunks.push(c))
     doc.on('end', () => resolve(Buffer.concat(chunks)))
     doc.on('error', reject)
 
-    const W = doc.page.width - 80
+    const W = doc.page.width - 72
 
-    // Top green bar
-    doc.rect(0, 0, doc.page.width, 8).fill('#00BF63')
+    // Top Digiton Green bar
+    doc.rect(0, 0, doc.page.width, 6).fill('#00BF63')
 
-    // Header
-    doc.fillColor('#00BF63').font('Helvetica-Bold').fontSize(22).text('Digiton.', 40, 32, { continued: true })
-    doc.fillColor('#172033').fontSize(10).text(' TECHNOLOGIES', { baseline: 'alphabetic' })
-    doc.fillColor('#00A956').font('Helvetica-Bold').fontSize(12).text('OFFICIAL FEE RECEIPT', 40, 32, { width: W, align: 'right' })
-    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(13).text(receiptNo, 40, 48, { width: W, align: 'right' })
+    // Header: Official Logo + Official Fee Receipt pill & Receipt No
+    if (fs.existsSync(LOGO_PATH)) {
+      doc.image(LOGO_PATH, 36, 26, { height: 34 })
+    } else {
+      doc.fillColor('#00BF63').font('Helvetica-Bold').fontSize(20).text('Digiton.', 36, 30)
+    }
 
-    doc.moveTo(40, 74).lineTo(40 + W, 74).strokeColor('#E7EAF0').lineWidth(1).stroke()
+    doc.roundedRect(36 + W - 140, 24, 140, 18, 9).fill('#E8F8F0')
+    doc.fillColor('#00A956').font('Helvetica-Bold').fontSize(8)
+      .text('OFFICIAL FEE RECEIPT', 36 + W - 140, 29, { width: 140, align: 'center' })
+    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(13)
+      .text(receiptNo, 36, 46, { width: W, align: 'right' })
 
-    // Two-column info cards
-    const cardY = 90
+    doc.moveTo(36, 70).lineTo(36 + W, 70).strokeColor('#E7EAF0').lineWidth(1).stroke()
+
+    // Two-column Receipt & Student Information cards
+    const cardY = 84
     const colW = (W - 14) / 2
-    doc.roundedRect(40, cardY, colW, 102, 8).fillAndStroke('#F6F8FC', '#E7EAF0')
-    doc.roundedRect(40 + colW + 14, cardY, colW, 102, 8).fillAndStroke('#F6F8FC', '#E7EAF0')
+    doc.roundedRect(36, cardY, colW, 102, 8).fillAndStroke('#F6F8FC', '#E7EAF0')
+    doc.roundedRect(36 + colW + 14, cardY, colW, 102, 8).fillAndStroke('#F6F8FC', '#E7EAF0')
 
     const drawCardRows = (x, title, rows) => {
-      doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text(title.toUpperCase(), x + 12, cardY + 12)
+      doc.roundedRect(x + 12, cardY + 12, 3, 10, 1.5).fill('#00BF63')
+      doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text(title.toUpperCase(), x + 20, cardY + 13)
       rows.forEach(([k, v], idx) => {
-        const y = cardY + 30 + idx * 17
-        doc.fillColor('#667085').font('Helvetica').fontSize(9).text(k, x + 12, y)
-        doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text(String(v || '—'), x + 12, y, { width: colW - 24, align: 'right' })
+        const y = cardY + 32 + idx * 17
+        doc.fillColor('#667085').font('Helvetica').fontSize(8.5).text(k, x + 12, y)
+        doc.fillColor('#172033').font('Helvetica-Bold').fontSize(8.5).text(String(v || '—'), x + 12, y, { width: colW - 24, align: 'right' })
       })
     }
 
-    drawCardRows(40, 'Receipt Information', [
+    drawCardRows(36, 'Receipt Information', [
       ['Receipt Number', receiptNo],
       ['Payment ID', detail.paymentId],
-      ['Payment Date', payDateStr],
-      ['Branch', detail.branchName],
+      ['Payment Date', fmtDate(payDateStr)],
+      ['Branch Name', detail.branchName],
     ])
-    drawCardRows(40 + colW + 14, 'Student Information', [
+    drawCardRows(36 + colW + 14, 'Student Information', [
       ['Student Name', detail.studentName],
       ['Student ID', detail.studentId],
-      ['Course', detail.courseName],
-      ['Batch', detail.batchName],
+      ['Course Name', detail.courseName],
+      ['Batch Name', detail.batchName],
     ])
 
     // Fee Summary
-    let y = cardY + 120
-    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(10).text('FEE SUMMARY', 40, y)
-    y += 16
+    let y = cardY + 118
+    doc.roundedRect(36, y, W, 24, 6).fillAndStroke('#F6F8FC', '#E7EAF0')
+    doc.roundedRect(48, y + 7, 3, 10, 1.5).fill('#00BF63')
+    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text('FEE SUMMARY', 56, y + 8)
+    y += 24
 
     const summaryRows = [
-      ['Total Course Fee', money(totalCourseFee), false],
-      ['Previous Paid Amount', money(previousPaid), false],
-      ['Current Payment Amount', money(currentPaid), true],
-      ['Total Paid Till Date', money(totalPaidTillDate), false],
-      ['Remaining Pending Balance', remaining > 0 ? money(remaining) : `${money(0)} (Cleared)`, false],
+      ['Total Course Fee', money(totalCourseFee), 'normal'],
+      ['Previous Paid Amount', money(previousPaid), 'normal'],
+      ['Current Payment Amount', money(currentPaid), 'green'],
+      ['Total Paid Till Date', money(totalPaidTillDate), 'normal'],
+      ['Remaining Pending Balance', remaining > 0 ? money(remaining) : `${money(0)} (Cleared)`, remaining > 0 ? 'due' : 'cleared'],
     ]
 
-    summaryRows.forEach(([label, val, highlight]) => {
-      if (highlight) {
-        doc.rect(40, y, W, 26).fill('#E8F8F0')
-        doc.rect(40, y, 4, 26).fill('#00BF63')
+    summaryRows.forEach(([label, val, mode]) => {
+      const rowH = mode === 'green' ? 28 : 24
+      if (mode === 'green') {
+        doc.rect(36, y, W, rowH).fill('#E8F8F0')
+        doc.rect(36, y, 4, rowH).fill('#00BF63')
+      } else if (mode === 'due') {
+        doc.rect(36, y, W, rowH).fillAndStroke('#FFF1F2', '#E7EAF0')
+      } else if (mode === 'cleared') {
+        doc.rect(36, y, W, rowH).fillAndStroke('#F2FBF6', '#E7EAF0')
       } else {
-        doc.rect(40, y, W, 24).strokeColor('#E7EAF0').lineWidth(0.5).stroke()
+        doc.rect(36, y, W, rowH).strokeColor('#E7EAF0').lineWidth(0.5).stroke()
       }
-      doc.fillColor(highlight ? '#00A956' : '#667085')
-        .font(highlight ? 'Helvetica-Bold' : 'Helvetica')
-        .fontSize(highlight ? 10 : 9.5)
-        .text(label, 52, y + 7)
-      doc.fillColor(highlight ? '#00A956' : '#172033')
+
+      doc.fillColor(mode === 'green' ? '#00A956' : mode === 'due' || mode === 'cleared' ? '#172033' : '#667085')
+        .font(mode === 'green' || mode === 'due' || mode === 'cleared' ? 'Helvetica-Bold' : 'Helvetica')
+        .fontSize(mode === 'green' ? 10 : 9)
+        .text(label, 48, y + (mode === 'green' ? 9 : 7))
+
+      doc.fillColor(mode === 'green' || mode === 'cleared' ? '#00A956' : mode === 'due' ? '#E11D48' : '#172033')
         .font('Helvetica-Bold')
-        .fontSize(highlight ? 11 : 9.5)
-        .text(val, 40, y + 7, { width: W - 12, align: 'right' })
-      y += highlight ? 26 : 24
+        .fontSize(mode === 'green' ? 11 : 9.5)
+        .text(val, 36, y + (mode === 'green' ? 8 : 7), { width: W - 12, align: 'right' })
+      y += rowH
     })
 
     // Payment Information
-    y += 16
-    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(10).text('PAYMENT INFORMATION', 40, y)
-    y += 16
-    doc.roundedRect(40, y, W, 56, 8).strokeColor('#E7EAF0').stroke()
-    doc.fillColor('#667085').font('Helvetica').fontSize(9).text(`Method: ${detail.paymentMethod}`, 52, y + 12)
-    doc.text(`Transaction Ref: ${detail.transactionId}`, 52, y + 12, { width: W - 24, align: 'right' })
-    doc.text(`Notes: ${detail.paymentNotes}`, 52, y + 32)
-    y += 72
+    y += 14
+    doc.roundedRect(36, y, W, 62, 8).strokeColor('#E7EAF0').stroke()
+    doc.roundedRect(48, y + 10, 3, 10, 1.5).fill('#00BF63')
+    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text('PAYMENT INFORMATION', 56, y + 11)
+    doc.fillColor('#667085').font('Helvetica').fontSize(8.5)
+      .text(`Payment Method: `, 48, y + 29, { continued: true })
+      .fillColor('#172033').font('Helvetica-Bold').text(detail.paymentMethod)
+    doc.fillColor('#667085').font('Helvetica').fontSize(8.5)
+      .text(`Transaction ID / Reference: ${detail.transactionId}`, 48, y + 29, { width: W - 24, align: 'right' })
+    doc.fillColor('#667085').font('Helvetica').fontSize(8.5)
+      .text(`Payment Notes: `, 48, y + 44, { continued: true })
+      .fillColor('#172033').font('Helvetica-Bold').text(detail.paymentNotes)
+    y += 76
 
-    // Amount in words & status
-    doc.roundedRect(40, y, W, 34, 8).fillAndStroke('#F6F8FC', '#E7EAF0')
-    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text(`Amount in Words: ${amountInWords(currentPaid)}`, 52, y + 12)
-    doc.fillColor('#00A956').text(`Status: ${status}`, 40, y + 12, { width: W - 12, align: 'right' })
-    y += 50
+    // Amount in words & Payment Status
+    doc.roundedRect(36, y, W, 38, 8).fillAndStroke('#F6F8FC', '#E7EAF0')
+    doc.fillColor('#667085').font('Helvetica-Bold').fontSize(7.5).text('AMOUNT RECEIVED IN WORDS', 48, y + 8)
+    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text(amountInWords(currentPaid), 48, y + 20)
+    const statusColor = status === 'Paid' ? '#00A956' : '#D97706'
+    doc.fillColor('#667085').font('Helvetica-Bold').fontSize(7.5).text('PAYMENT STATUS', 36, y + 8, { width: W - 12, align: 'right' })
+    doc.fillColor(statusColor).font('Helvetica-Bold').fontSize(9.5).text(status, 36, y + 20, { width: W - 12, align: 'right' })
+    y += 52
 
     // Terms & Conditions
-    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9.5).text('TERMS & CONDITIONS', 40, y)
-    y += 14
+    const termsH = 26 + settings.receiptTerms.length * 16
+    doc.roundedRect(36, y, W, termsH, 8).strokeColor('#E7EAF0').stroke()
+    doc.roundedRect(48, y + 10, 3, 10, 1.5).fill('#00BF63')
+    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text('TERMS & CONDITIONS', 56, y + 11)
+    let ty = y + 26
     settings.receiptTerms.forEach((clause, idx) => {
-      doc.fillColor(/non[- ]?refundable/i.test(clause) ? '#172033' : '#667085')
-        .font(/non[- ]?refundable/i.test(clause) ? 'Helvetica-Bold' : 'Helvetica')
+      const isNonRef = /non[- ]?refundable/i.test(clause)
+      if (isNonRef) {
+        doc.rect(48, ty - 2, W - 24, 15).fill('#FFFBEB')
+        doc.rect(48, ty - 2, 2.5, 15).fill('#F59E0B')
+      }
+      doc.fillColor(isNonRef ? '#172033' : '#667085')
+        .font(isNonRef ? 'Helvetica-Bold' : 'Helvetica')
         .fontSize(8.5)
-        .text(`${idx + 1}. ${clause}`, 40, y, { width: W })
-      y += 14
+        .text(`${idx + 1}. ${clause}`, isNonRef ? 56 : 48, ty, { width: W - 28 })
+      ty += 16
     })
+    y += termsH + 16
 
-    // Footer & Signature
-    y += 22
-    doc.moveTo(40, y).lineTo(40 + W, y).strokeColor('#E7EAF0').stroke()
+    // Footer (No Authorized Signature — Computer-generated notice)
+    doc.moveTo(36, y).lineTo(36 + W, y).strokeColor('#E7EAF0').stroke()
+    y += 12
+    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9.5).text('Thank you for your payment!', 36, y)
     y += 14
     doc.fillColor('#667085').font('Helvetica').fontSize(8.5)
-      .text('Thank you for your payment. Official computer-generated receipt from Digiton Technologies.', 40, y, { width: 300 })
-    doc.moveTo(40 + W - 150, y + 18).lineTo(40 + W, y + 18).strokeColor('#667085').dash(3, { space: 2 }).stroke()
-    doc.undash()
-    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(8.5)
-      .text('Authorized Signature', 40 + W - 150, y + 23, { width: 150, align: 'center' })
+      .text('This is a computer-generated receipt and does not require a physical signature.', 36, y, { width: W })
 
     doc.end()
   })
