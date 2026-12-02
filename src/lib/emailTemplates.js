@@ -48,7 +48,7 @@ function wrapLayout({ title, badge, bodyHtml }) {
           <tr>
             <td style="padding:18px 28px;background-color:#F6F8FC;border-top:1px solid #E7EAF0;font-size:12px;color:#667085;line-height:1.6;">
               <strong style="color:#172033;font-size:13px;">Digiton Technologies</strong><br />
-              Email: <a href="mailto:info@digitontechnologies.com" style="color:#00A956;text-decoration:none;">info@digitontechnologies.com</a><br />
+              Email: <a href="mailto:admin@digitontechnologies.com" style="color:#00A956;text-decoration:none;">admin@digitontechnologies.com</a><br />
               Phone: <a href="tel:04442035371" style="color:#172033;text-decoration:none;">044 42035371</a><br />
               Website: <a href="https://digitontechnologies.com" style="color:#00A956;text-decoration:none;">digitontechnologies.com</a>
             </td>
@@ -74,8 +74,26 @@ function detailRows(rows) {
   </table>`
 }
 
-export function studentWelcomeTemplate({ name, studentId, course, batch, admissionDate, totalFee, paid, pending }) {
+export function studentWelcomeTemplate({ name, studentId, purpose = 'TRAINING', course, batch, admissionDate, totalFee, paid, pending }) {
+  const isPlacement = String(purpose || '').toUpperCase() === 'PLACEMENT'
   const subject = `Welcome to Digiton Technologies — Admission Confirmed (${studentId})`
+  const rows = isPlacement
+    ? [
+        ['Student ID', studentId],
+        ['Program', 'Training & Placement'],
+        ['Target Job Role', course || '—'],
+        ['Admission Date', admissionDate || '—'],
+        ['Paid Amount', money(paid)],
+      ]
+    : [
+        ['Student ID', studentId],
+        ['Course', course || '—'],
+        ['Batch', batch || '—'],
+        ['Admission Date', admissionDate || '—'],
+        ['Total Course Fee', money(totalFee)],
+        ['Amount Paid', money(paid)],
+        ['Pending Balance', money(pending)],
+      ]
   const html = wrapLayout({
     title: subject,
     badge: 'Welcome',
@@ -84,22 +102,17 @@ export function studentWelcomeTemplate({ name, studentId, course, batch, admissi
       <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#667085;">
         Your student registration at <strong style="color:#172033;">Digiton Technologies</strong> has been confirmed. Below are your enrollment details:
       </p>
-      ${detailRows([
-        ['Student ID', studentId],
-        ['Course', course || '—'],
-        ['Batch', batch || '—'],
-        ['Admission Date', admissionDate || '—'],
-        ['Total Course Fee', money(totalFee)],
-        ['Amount Paid', money(paid)],
-        ['Pending Balance', money(pending)],
-      ])}
+      ${detailRows(rows)}
       <p style="margin:14px 0 0 0;font-size:13px;line-height:1.6;color:#667085;">
-        If you have any questions about your batch schedule or fees, please reply to <strong style="color:#172033;">info@digitontechnologies.com</strong>.
+        If you have any questions about your batch schedule or fees, please reply to <strong style="color:#172033;">admin@digitontechnologies.com</strong>.
       </p>
     `,
   })
   return { subject, html }
 }
+
+const formatPurposeLabel = (purpose) =>
+  String(purpose || '').trim().toUpperCase() === 'PLACEMENT' ? 'Training & Placement' : (purpose || 'Training')
 
 export function enquiryAckTemplate({ name, enquiryId, course, purpose }) {
   const subject = `Enquiry Received (${enquiryId}) — Digiton Technologies`
@@ -114,7 +127,7 @@ export function enquiryAckTemplate({ name, enquiryId, course, purpose }) {
       ${detailRows([
         ['Enquiry Reference ID', enquiryId],
         ['Course / Area of Interest', course || '—'],
-        ['Purpose', purpose || 'Training'],
+        ['Purpose', formatPurposeLabel(purpose)],
         ['Status', 'New'],
       ])}
       <p style="margin:14px 0 0 0;font-size:13px;line-height:1.6;color:#667085;">
@@ -141,7 +154,7 @@ export function adminEnquiryTemplate({ enquiryId, name, phone, email, course, pu
         ['Mobile', phone],
         ['Email', email || '—'],
         ['Course Interest', course || '—'],
-        ['Purpose', purpose || '—'],
+        ['Purpose', formatPurposeLabel(purpose)],
         ['Source', source || 'Website'],
       ])}
     `,
@@ -206,9 +219,30 @@ export function feeReminderTemplate({ name, studentId, course, dueDate, pendingA
 }
 
 export function paymentConfirmTemplate({
-  name, studentId, receiptNo, paymentId, paymentDate, amountPaid, paymentMethod, totalPaid, remainingBalance, status,
+  name, studentId, programType = 'TRAINING', receiptNo, paymentId, paymentDate, amountPaid, paymentMethod, totalPaid, remainingBalance, status,
 }) {
+  const isPlacement = String(programType || '').toUpperCase() === 'PLACEMENT'
   const subject = `Payment Confirmation & Receipt (${receiptNo}) — Digiton Technologies`
+  const rows = isPlacement
+    ? [
+        ['Receipt Number', receiptNo],
+        ['Payment ID', paymentId],
+        ['Student ID', studentId],
+        ['Program', 'Training & Placement'],
+        ['Payment Date', paymentDate],
+        ['Payment Method', paymentMethod],
+        ['Payment Status', status],
+      ]
+    : [
+        ['Receipt Number', receiptNo],
+        ['Payment ID', paymentId],
+        ['Student ID', studentId],
+        ['Payment Date', paymentDate],
+        ['Payment Method', paymentMethod],
+        ['Total Paid Till Date', money(totalPaid)],
+        ['Remaining Balance', money(remainingBalance)],
+        ['Payment Status', status],
+      ]
   const html = wrapLayout({
     title: subject,
     badge: 'Payment Confirmed',
@@ -221,19 +255,196 @@ export function paymentConfirmTemplate({
         <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#00A956;">Amount Paid</div>
         <div style="font-size:22px;font-weight:800;color:#172033;margin-top:2px;">${money(amountPaid)}</div>
       </div>
-      ${detailRows([
-        ['Receipt Number', receiptNo],
-        ['Payment ID', paymentId],
-        ['Student ID', studentId],
-        ['Payment Date', paymentDate],
-        ['Payment Method', paymentMethod],
-        ['Total Paid Till Date', money(totalPaid)],
-        ['Remaining Balance', money(remainingBalance)],
-        ['Payment Status', status],
-      ])}
+      ${detailRows(rows)}
       <p style="margin:14px 0 0 0;font-size:12px;line-height:1.6;color:#667085;">
         <em>Note: Fees once paid are strictly non-refundable. Please retain the attached PDF receipt for future reference.</em>
       </p>
+    `,
+  })
+  return { subject, html }
+}
+
+export function adminInterviewTemplate({
+  interviewId,
+  date,
+  time,
+  name,
+  phone,
+  companyName,
+  domain,
+  round,
+  hrName,
+  hrPhone,
+  hrEmail,
+  trainerName,
+  dailyCount,
+}) {
+  const subject = `Interview Scheduled (${date} · Total Today: ${dailyCount}) – ${name} (${companyName})`
+  const html = wrapLayout({
+    title: subject,
+    badge: 'Interview Schedule',
+    bodyHtml: `
+      <h2 style="margin:0 0 10px 0;font-size:20px;color:#172033;">New Interview Scheduled</h2>
+      <div style="margin:14px 0;padding:14px 16px;background-color:#E8F8F0;border-left:4px solid #00BF63;border-radius:8px;">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#00A956;">Interviews Scheduled on ${esc(date)}</div>
+        <div style="font-size:22px;font-weight:800;color:#172033;margin-top:2px;">${Number(dailyCount || 1)} Interview${Number(dailyCount) === 1 ? '' : 's'}</div>
+      </div>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-top:12px;">
+        ${[
+          ['Interview ID', interviewId],
+          ['Candidate Name', name],
+          ['Candidate Mobile', phone],
+          ['Assigned Trainer', trainerName],
+          ['Date', date],
+          ['Time Slot', time],
+          ['Company Name', companyName],
+          ['Domain', domain],
+          ['Round', round],
+          ['HR Name', hrName],
+          ['HR Mobile', hrPhone],
+          ['HR Email', hrEmail],
+        ].map(([k, v]) => `
+          <tr>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#667085;width:42%;">${esc(k)}</td>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#172033;font-weight:600;text-align:right;">${esc(v || '—')}</td>
+          </tr>
+        `).join('')}
+      </table>
+    `,
+  })
+  return { subject, html }
+}
+
+export function candidateInterviewConfirmTemplate({
+  interviewId, candidateName, trainerName, trainerEmail, trainerPhone, date, time, companyName, domain, round,
+}) {
+  const subject = `Interview Slot Confirmed (${date} · ${time}) – Digiton Technologies`
+  const html = wrapLayout({
+    title: subject,
+    badge: 'Slot Confirmed',
+    bodyHtml: `
+      <h2 style="margin:0 0 10px 0;font-size:20px;color:#172033;">Hi ${esc(candidateName)}, your interview slot is confirmed!</h2>
+      <p style="margin:0 0 14px 0;font-size:14px;color:#667085;line-height:1.6;">
+        Your interview slot has been scheduled with your assigned trainer. Please be available 10 minutes prior to the slot.
+      </p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+        ${[
+          ['Booking Reference', interviewId],
+          ['Assigned Trainer', trainerName],
+          ['Trainer Contact', [trainerPhone, trainerEmail].filter(Boolean).join(' · ')],
+          ['Interview Date', date],
+          ['Time Slot', time],
+          ['Company Name', companyName],
+          ['Domain', domain],
+          ['Round', round],
+        ].map(([k, v]) => `
+          <tr>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#667085;width:42%;">${esc(k)}</td>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#172033;font-weight:600;text-align:right;">${esc(v || '—')}</td>
+          </tr>
+        `).join('')}
+      </table>
+    `,
+  })
+  return { subject, html }
+}
+
+export function interviewReassignTemplate({
+  interviewId, candidateName, oldTrainerName, newTrainerName, date, time, companyName, domain, round,
+}) {
+  const subject = `Interview Trainer Reassigned (${date} · ${time}) – ${candidateName}`
+  const html = wrapLayout({
+    title: subject,
+    badge: 'Schedule Updated',
+    bodyHtml: `
+      <h2 style="margin:0 0 10px 0;font-size:20px;color:#172033;">Interview Trainer Reassigned</h2>
+      <p style="margin:0 0 14px 0;font-size:14px;color:#667085;line-height:1.6;">
+        The trainer assignment for interview <strong>${esc(interviewId)}</strong> has been updated.
+      </p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+        ${[
+          ['Candidate', candidateName],
+          ['Previous Trainer', oldTrainerName],
+          ['New Assigned Trainer', newTrainerName],
+          ['Interview Date', date],
+          ['Time Slot', time],
+          ['Company Name', companyName],
+          ['Domain', domain],
+          ['Round', round],
+        ].map(([k, v]) => `
+          <tr>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#667085;width:42%;">${esc(k)}</td>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#172033;font-weight:600;text-align:right;">${esc(v || '—')}</td>
+          </tr>
+        `).join('')}
+      </table>
+    `,
+  })
+  return { subject, html }
+}
+
+export function interviewCancelTemplate({
+  interviewId, candidateName, trainerName, date, time, companyName, domain, round,
+}) {
+  const subject = `Interview Cancelled (${date} · ${time}) – ${candidateName}`
+  const html = wrapLayout({
+    title: subject,
+    badge: 'Cancelled',
+    bodyHtml: `
+      <h2 style="margin:0 0 10px 0;font-size:20px;color:#172033;">Interview Booking Cancelled</h2>
+      <p style="margin:0 0 14px 0;font-size:14px;color:#667085;line-height:1.6;">
+        Interview <strong>${esc(interviewId)}</strong> has been cancelled and the slot capacity has been released.
+      </p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+        ${[
+          ['Candidate', candidateName],
+          ['Assigned Trainer', trainerName],
+          ['Interview Date', date],
+          ['Time Slot', time],
+          ['Company Name', companyName],
+          ['Domain', domain],
+          ['Round', round],
+        ].map(([k, v]) => `
+          <tr>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#667085;width:42%;">${esc(k)}</td>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#172033;font-weight:600;text-align:right;">${esc(v || '—')}</td>
+          </tr>
+        `).join('')}
+      </table>
+    `,
+  })
+  return { subject, html }
+}
+
+export function interviewReminderTemplate({
+  interviewId, candidateName, trainerName, date, time, companyName, domain, round,
+}) {
+  const subject = `24-Hour Interview Reminder (${date} · ${time}) – ${companyName}`
+  const html = wrapLayout({
+    title: subject,
+    badge: 'Interview Reminder',
+    bodyHtml: `
+      <h2 style="margin:0 0 10px 0;font-size:20px;color:#172033;">Upcoming Interview Reminder</h2>
+      <p style="margin:0 0 14px 0;font-size:14px;color:#667085;line-height:1.6;">
+        This is a reminder for your interview scheduled within the next 24 hours.
+      </p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+        ${[
+          ['Booking Reference', interviewId],
+          ['Candidate', candidateName],
+          ['Assigned Trainer', trainerName],
+          ['Interview Date', date],
+          ['Time Slot', time],
+          ['Company Name', companyName],
+          ['Domain', domain],
+          ['Round', round],
+        ].map(([k, v]) => `
+          <tr>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#667085;width:42%;">${esc(k)}</td>
+            <td style="padding:8px 0;border-bottom:1px solid #EEF1F6;font-size:13px;color:#172033;font-weight:600;text-align:right;">${esc(v || '—')}</td>
+          </tr>
+        `).join('')}
+      </table>
     `,
   })
   return { subject, html }

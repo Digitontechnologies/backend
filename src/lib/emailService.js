@@ -1,15 +1,22 @@
+import nodemailer from 'nodemailer'
 import { query } from '../config/db.js'
 import { env } from '../config/env.js'
 import { addDays, kolkataToday } from './autoInvoices.js'
 import {
   adminEnquiryTemplate,
+  adminInterviewTemplate,
   adminStudentTemplate,
+  candidateInterviewConfirmTemplate,
   enquiryAckTemplate,
   feeReminderTemplate,
+  interviewCancelTemplate,
+  interviewReassignTemplate,
+  interviewReminderTemplate,
   paymentConfirmTemplate,
   studentWelcomeTemplate,
 } from './emailTemplates.js'
 import { generatePaymentReceiptPdf } from './receiptPdf.js'
+import { generateDailyInterviewsExcel, generateDailyInterviewsPng } from './interviewExports.js'
 
 let logsEnsured = false
 export async function ensureEmailLogsTable() {
@@ -34,8 +41,60 @@ export async function ensureEmailLogsTable() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+let smtpTransporter = null
+
+function getSmtpTransporter() {
+  if (!env.smtpHost || !env.smtpUser || !env.smtpPass) return null
+  if (smtpTransporter) return smtpTransporter
+  smtpTransporter = nodemailer.createTransport({
+    host: env.smtpHost,
+    port: env.smtpPort,
+    secure: env.smtpSecure,
+    auth: {
+      user: env.smtpUser,
+      pass: env.smtpPass,
+    },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+  })
+  return smtpTransporter
+}
+
+/** Verifies cPanel SMTP connectivity without exposing credentials. */
+export async function verifySmtpConnection() {
+  const baseInfo = {
+    host: env.smtpHost,
+    port: env.smtpPort,
+    secure: env.smtpSecure,
+    user: env.smtpUser,
+    from: env.emailFrom,
+  }
+  if (!env.smtpHost || !env.smtpUser || !env.smtpPass) {
+    return {
+      ok: false,
+      configured: false,
+      ...baseInfo,
+      error: 'SMTP credentials not configured (SMTP_PASS missing)',
+    }
+  }
+  try {
+    const tx = getSmtpTransporter()
+    await tx.verify()
+    return { ok: true, configured: true, ...baseInfo }
+  } catch (err) {
+    smtpTransporter = null
+    return {
+      ok: false,
+      configured: true,
+      ...baseInfo,
+      error: err.message || 'SMTP verification failed',
+    }
+  }
+}
+
 /**
- * Sends an email via Resend REST API with deduplication (`eventKey`) and retry handling.
+ * Sends an email via cPanel SMTP (Nodemailer) with deduplication (`eventKey`) and retry handling.
  * Never throws to callers when used in background triggers; logs every outcome in `email_logs`.
  */
 export async function sendEmail({ eventKey, emailType, to, subject, html, attachments = [] }) {
@@ -64,57 +123,50 @@ export async function sendEmail({ eventKey, emailType, to, subject, html, attach
     )
   }
 
-  if (!env.resendApiKey) {
+  const tx = getSmtpTransporter()
+  if (!tx) {
     await query(
-      `UPDATE email_logs SET status = 'skipped', last_error = 'RESEND_API_KEY not configured' WHERE event_key = $1`,
+      `UPDATE email_logs SET status = 'skipped', last_error = 'SMTP credentials not configured' WHERE event_key = $1`,
       [eventKey],
     )
-    return { ok: false, status: 'skipped', reason: 'RESEND_API_KEY missing' }
+    return { ok: false, status: 'skipped', reason: 'SMTP credentials missing' }
   }
+
+  const formattedAttachments = attachments.map((a) => ({
+    filename: a.filename,
+    content: Buffer.isBuffer(a.content) ? a.content : Buffer.from(String(a.content || ''), 'base64'),
+  }))
 
   const maxAttempts = 3
   let lastError = ''
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const payload = {
+      const info = await tx.sendMail({
         from: env.emailFrom,
-        to: [recipient],
+        to: recipient,
         subject,
         html,
-      }
-      if (attachments.length > 0) payload.attachments = attachments
-
-      const res = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${env.resendApiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
+        ...(formattedAttachments.length > 0 ? { attachments: formattedAttachments } : {}),
       })
 
-      const body = await res.json().catch(() => ({}))
-      if (res.ok && body.id) {
-        await query(
-          `UPDATE email_logs
-              SET status = 'sent', provider_id = $1, attempts = $2, last_error = NULL, sent_at = NOW()
-            WHERE event_key = $3`,
-          [body.id, attempt, eventKey],
-        )
-        return { ok: true, status: 'sent', providerId: body.id, attempts: attempt }
-      }
-
-      lastError = body.message || body.error || `Resend HTTP ${res.status}`
-      // Do not retry 4xx client errors except 429 rate limit
-      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+      const providerId = info?.messageId || `smtp-${Date.now()}`
+      await query(
+        `UPDATE email_logs
+            SET status = 'sent', provider_id = $1, attempts = $2, last_error = NULL, sent_at = NOW()
+          WHERE event_key = $3`,
+        [providerId.slice(0, 120), attempt, eventKey],
+      )
+      return { ok: true, status: 'sent', providerId, attempts: attempt }
+    } catch (err) {
+      lastError = err.message || 'SMTP send error'
+      if (err.code === 'EAUTH') {
+        smtpTransporter = null
         await query(
           `UPDATE email_logs SET status = 'failed', attempts = $1, last_error = $2 WHERE event_key = $3`,
           [attempt, lastError, eventKey],
         )
         return { ok: false, status: 'failed', error: lastError }
       }
-    } catch (err) {
-      lastError = err.message || 'Network error'
     }
 
     if (attempt < maxAttempts) await sleep(attempt * 800)
@@ -149,30 +201,174 @@ export function triggerEnquiryEmails({ enquiryId, name, phone, email, course, pu
   }).catch((e) => console.error('[email] admin_enquiry:', e.message))
 }
 
-export function triggerStudentRegistrationEmails({
-  studentId, name, phone, email, course, batch, admissionDate, totalFee, paid, pending, initialPaymentId,
+export async function triggerInterviewScheduledEmail({
+  interviewId, date, time, name, phone, candidateEmail, companyName, domain, round, hrName, hrPhone, hrEmail,
+  trainerName, trainerEmail, trainerPhone, dailyCount, dayRows = [],
 }) {
-  if (email) {
-    const welcome = studentWelcomeTemplate({ name, studentId, course, batch, admissionDate, totalFee, paid, pending })
-    void sendEmail({
-      eventKey: `student_welcome:${studentId}`,
-      emailType: 'student_welcome',
-      to: email,
-      ...welcome,
-    }).catch((e) => console.error('[email] student_welcome:', e.message))
+  const tpl = adminInterviewTemplate({
+    interviewId, date, time, name, phone, companyName, domain, round, hrName, hrPhone, hrEmail, trainerName, dailyCount,
+  })
+  const attachments = []
+  try {
+    if (dayRows.length > 0) {
+      attachments.push(generateDailyInterviewsExcel(date, dayRows))
+      attachments.push(generateDailyInterviewsPng(date, dayRows))
+    }
+  } catch (err) {
+    console.error('[interviewExports] attachment generation failed:', err.message)
   }
 
-  const adminTpl = adminStudentTemplate({ studentId, name, phone, email, course, batch, totalFee, paid, pending })
+  const recipient = (process.env.INTERVIEW_REPORT_EMAIL || 'digitontechnologies@gmail.com').trim()
   void sendEmail({
-    eventKey: `admin_student:${studentId}`,
-    emailType: 'admin_student',
-    to: env.adminNotificationEmail,
-    ...adminTpl,
-  }).catch((e) => console.error('[email] admin_student:', e.message))
+    eventKey: `admin_interview:${interviewId}`,
+    emailType: 'admin_interview',
+    to: recipient,
+    ...tpl,
+    attachments,
+  }).catch((e) => console.error('[email] admin_interview:', e.message))
 
-  if (initialPaymentId && Number(paid || 0) > 0) {
-    triggerPaymentReceiptEmail(initialPaymentId)
+  if (candidateEmail) {
+    const candTpl = candidateInterviewConfirmTemplate({
+      interviewId, candidateName: name, trainerName, trainerEmail, trainerPhone, date, time, companyName, domain, round,
+    })
+    void sendEmail({
+      eventKey: `candidate_interview_confirm:${interviewId}`,
+      emailType: 'candidate_interview_confirm',
+      to: candidateEmail,
+      ...candTpl,
+    }).catch((e) => console.error('[email] candidate_interview_confirm:', e.message))
   }
+
+  if (trainerEmail) {
+    void sendEmail({
+      eventKey: `trainer_interview:${interviewId}`,
+      emailType: 'trainer_interview',
+      to: trainerEmail,
+      ...tpl,
+    }).catch((e) => console.error('[email] trainer_interview:', e.message))
+  }
+}
+
+export function triggerInterviewReassignEmails({
+  interviewId, candidateName, candidateEmail, oldTrainerName, oldTrainerEmail, newTrainerName, newTrainerEmail,
+  date, time, companyName, domain, round, versionKey = Date.now(),
+}) {
+  const tpl = interviewReassignTemplate({
+    interviewId, candidateName, oldTrainerName, newTrainerName, date, time, companyName, domain, round,
+  })
+  const recipients = [
+    ['candidate', candidateEmail],
+    ['new_trainer', newTrainerEmail],
+    ['old_trainer', oldTrainerEmail],
+  ].filter(([, addr]) => Boolean(addr))
+  for (const [roleTag, addr] of recipients) {
+    void sendEmail({
+      eventKey: `interview_reassign:${interviewId}:${roleTag}:${versionKey}`,
+      emailType: 'interview_reassign',
+      to: addr,
+      ...tpl,
+    }).catch((e) => console.error(`[email] interview_reassign(${roleTag}):`, e.message))
+  }
+}
+
+export function triggerInterviewCancelEmails({
+  interviewId, candidateName, candidateEmail, trainerName, trainerEmail, date, time, companyName, domain, round,
+}) {
+  const tpl = interviewCancelTemplate({
+    interviewId, candidateName, trainerName, date, time, companyName, domain, round,
+  })
+  for (const [roleTag, addr] of [['candidate', candidateEmail], ['trainer', trainerEmail]]) {
+    if (!addr) continue
+    void sendEmail({
+      eventKey: `interview_cancel:${interviewId}:${roleTag}`,
+      emailType: 'interview_cancel',
+      to: addr,
+      ...tpl,
+    }).catch((e) => console.error(`[email] interview_cancel(${roleTag}):`, e.message))
+  }
+}
+
+export async function runInterview24hReminders() {
+  const today = kolkataToday()
+  const tomorrow = addDays(today, 1)
+  const rows = await query(`
+    SELECT pi.id, pi.interview_date, pi.interview_time, pi.candidate_name, pi.company_name,
+           pi.domain, pi.round, s.email AS candidate_email,
+           TRIM(COALESCE(st.first_name,'') || ' ' || COALESCE(st.last_name,'')) AS trainer_name,
+           st.email AS trainer_email
+      FROM placement_interviews pi
+      LEFT JOIN students s ON s.id = pi.student_id
+      LEFT JOIN staff st ON st.id = pi.trainer_id
+     WHERE pi.interview_date IN ($1::date, $2::date)
+       AND COALESCE(pi.booking_status, 'Booked') IN ('Booked', 'Rescheduled')
+  `, [today, tomorrow])
+
+  let sent = 0
+  for (const r of rows) {
+    const interviewId = `INT-${r.id}`
+    const dateStr = r.interview_date?.toISOString?.().slice(0, 10) ?? String(r.interview_date || '').slice(0, 10)
+    const tpl = interviewReminderTemplate({
+      interviewId,
+      candidateName: r.candidate_name,
+      trainerName: r.trainer_name || 'Assigned Trainer',
+      date: dateStr,
+      time: r.interview_time,
+      companyName: r.company_name,
+      domain: r.domain,
+      round: r.round,
+    })
+    for (const [tag, addr] of [['candidate', r.candidate_email], ['trainer', r.trainer_email]]) {
+      if (!addr) continue
+      const res = await sendEmail({
+        eventKey: `interview_24h_reminder:${interviewId}:${dateStr}:${tag}`,
+        emailType: 'interview_24h_reminder',
+        to: addr,
+        ...tpl,
+      })
+      if (res.ok && res.status === 'sent') sent++
+    }
+  }
+  return { checked: rows.length, sent }
+}
+
+export function triggerStudentRegistrationEmails({
+  studentId, name, phone, email, purpose = 'TRAINING', course, batch, admissionDate, totalFee, paid, pending, initialPaymentId,
+}) {
+  void (async () => {
+    const attachments = []
+    if (initialPaymentId && Number(paid || 0) > 0) {
+      try {
+        const pdf = await generatePaymentReceiptPdf(initialPaymentId)
+        if (pdf?.buffer) {
+          attachments.push({
+            filename: `${pdf.receiptNo}.pdf`,
+            content: pdf.buffer,
+          })
+        }
+      } catch (err) {
+        console.error('[email] student_welcome receipt pdf:', err.message)
+      }
+    }
+
+    if (email) {
+      const welcome = studentWelcomeTemplate({ name, studentId, purpose, course, batch, admissionDate, totalFee, paid, pending })
+      await sendEmail({
+        eventKey: `student_welcome:${studentId}`,
+        emailType: 'student_welcome',
+        to: email,
+        ...welcome,
+        attachments,
+      }).catch((e) => console.error('[email] student_welcome:', e.message))
+    }
+
+    const adminTpl = adminStudentTemplate({ studentId, name, phone, email, course, batch, totalFee, paid, pending })
+    await sendEmail({
+      eventKey: `admin_student:${studentId}`,
+      emailType: 'admin_student',
+      to: env.adminNotificationEmail,
+      ...adminTpl,
+    }).catch((e) => console.error('[email] admin_student:', e.message))
+  })()
 }
 
 export function triggerPaymentReceiptEmail(paymentNumericId) {
@@ -186,6 +382,7 @@ export function triggerPaymentReceiptEmail(paymentNumericId) {
       const tpl = paymentConfirmTemplate({
         name: d.studentName,
         studentId: d.studentId,
+        programType: d.programType,
         receiptNo: d.receiptNo,
         paymentId: d.paymentId,
         paymentDate: d.paymentDate,

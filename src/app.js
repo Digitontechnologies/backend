@@ -18,6 +18,7 @@ import enquiryRoutes from './routes/enquiries.routes.js'
 import notificationRoutes from './routes/notifications.routes.js'
 import attendanceRoutes from './routes/attendance.routes.js'
 import dashboardRoutes from './routes/dashboard.routes.js'
+import interviewRoutes from './routes/interviews.routes.js'
 import { requireAuth, requireRole } from './middleware/auth.js'
 import { auditMutations } from './lib/audit.js'
 import { errorHandler, HttpError, notFound } from './middleware/errorHandler.js'
@@ -68,6 +69,7 @@ app.use('/api/enquiries',     requireAuth, auditMutations('enquiry'),      enqui
 app.use('/api/notifications', requireAuth, notificationRoutes)
 app.use('/api/attendance',    requireAuth, auditMutations('attendance'),   attendanceRoutes)
 app.use('/api/dashboard',     requireAuth, dashboardRoutes)
+app.use('/api/interviews',    requireAuth, auditMutations('interview'),    interviewRoutes)
 
 app.use(notFound)
 app.use(errorHandler)

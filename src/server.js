@@ -1,8 +1,8 @@
 import { app } from './app.js'
 import { pool } from './config/db.js'
-import { configProblems, describeDb, env } from './config/env.js'
+import { configProblems, describeDb, describeSmtp, env } from './config/env.js'
 import { runAutoInvoiceJob } from './lib/autoInvoices.js'
-import { runFeeReminderJob } from './lib/emailService.js'
+import { runFeeReminderJob, verifySmtpConnection } from './lib/emailService.js'
 
 const problems = configProblems()
 if (problems.length) {
@@ -16,6 +16,14 @@ let autoInvoiceTimer = null
 const server = app.listen(env.port, async () => {
   console.log(`Institute Pro API running at http://localhost:${env.port}`)
   console.log(`  Database: ${describeDb()}`)
+  console.log(`  SMTP: ${describeSmtp()}`)
+
+  verifySmtpConnection()
+    .then((r) => {
+      if (r.ok) console.log(`  SMTP connection (${r.host}:${r.port}): OK`)
+      else console.warn(`  SMTP connection (${r.host}:${r.port}): ${r.error}`)
+    })
+    .catch((err) => console.warn(`  SMTP connection: ${err.message}`))
 
   try {
     await pool.query('SELECT 1')

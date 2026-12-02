@@ -6,6 +6,7 @@ import { HttpError } from '../middleware/errorHandler.js'
 import { addDays, kolkataToday, syncEnrollmentInvoice } from '../lib/autoInvoices.js'
 import { triggerPaymentReceiptEmail, triggerStudentRegistrationEmails } from '../lib/emailService.js'
 import { broadcastEvent, createAdminNotification } from '../lib/realtime.js'
+import { ensureTrainingPlacementSchema } from '../lib/trainingPlacementSchema.js'
 
 const router = Router()
 
@@ -18,8 +19,9 @@ const fmtMethod = (m) => {
 
 /** Build the flat student object the frontend expects from a DB row. */
 function shape(r) {
-  const totalFees = Number(r.total_fee ?? r.base_fee ?? 0)
-  const discount = Number(r.discount_amount ?? 0)
+  const programType = (r.program_type || r.purpose || 'TRAINING').toUpperCase()
+  const totalFees = Number(r.pfa_total_fee ?? r.total_fee ?? r.base_fee ?? 0)
+  const discount = Number(r.pfa_discount_amount ?? r.discount_amount ?? 0)
   const net = Math.max(0, totalFees - discount)
   const paid = Number(r.total_paid ?? 0)
   const remaining = Math.max(0, net - paid)
@@ -43,6 +45,22 @@ function shape(r) {
     paid,
     remainingFees: remaining,
     status: titleCase(r.status),
+    purpose: programType,
+    programType,
+    qualification: r.qualification || '',
+    department: r.department || '',
+    institution: r.institution || '',
+    yearOfPassing: r.year_of_passing || '',
+    percentage: r.percentage || '',
+    experienceYears: r.experience_years || '',
+    companyName: r.company_name || '',
+    assignedTrainer: r.assigned_trainer || r.batch_trainer_name || '',
+    assignedTrainerId: r.assigned_trainer_id || null,
+    trainingStatus: r.training_status || 'Ongoing',
+    placementRole: r.placement_target_role || r.placement_role || '',
+    placementTargetRole: r.placement_target_role || r.placement_role || '',
+    placementStatus: r.placement_status || 'In Progress',
+    leadId: r.enquiry_db_id ? `ENQ-${r.enquiry_db_id}` : null,
     photo: r.photo_url || undefined,
     _dbId: r.id,                 // internal PG id — never shown to user
     _courseId: r.course_id,
@@ -57,23 +75,36 @@ const LIST_SQL = `
          c.id    AS course_id,
          b.name  AS batch_name,
          b.id    AS batch_id,
+         TRIM(COALESCE(st.first_name,'') || ' ' || COALESCE(st.last_name,'')) AS batch_trainer_name,
          e.id    AS enrollment_id,
          e.total_fee,
          e.discount_amount,
+         pfa.total_fee       AS pfa_total_fee,
+         pfa.discount_amount AS pfa_discount_amount,
+         eq.id               AS enquiry_db_id,
          c.base_fee,
          COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.student_id = s.id AND p.status = 'completed'), 0) AS total_paid
     FROM students s
     LEFT JOIN enrollments e ON e.student_id = s.id
                             AND e.status IN ('active','completed')
+    LEFT JOIN placement_fee_accounts pfa ON pfa.student_id = s.id
+    LEFT JOIN enquiries eq  ON eq.converted_student_id = s.id
     LEFT JOIN courses c     ON c.id = e.course_id
     LEFT JOIN batches b     ON b.id = e.batch_id
+    LEFT JOIN staff st      ON st.id = COALESCE(b.instructor_id, c.instructor_id)
    WHERE s.deleted_at IS NULL
    ORDER BY s.created_at DESC
 `
 
-// ── GET /api/students ─────────────────────────────────────────────────────────
-router.get('/', async (_req, res) => {
-  const rows = await query(LIST_SQL)
+// ── GET /api/students?programType=TRAINING|PLACEMENT ──────────────────────────
+router.get('/', async (req, res) => {
+  await ensureTrainingPlacementSchema()
+  const rawType = (req.query.programType || req.query.purpose || '').toString().toUpperCase()
+  const hasFilter = rawType === 'TRAINING' || rawType === 'PLACEMENT'
+  const sql = hasFilter
+    ? LIST_SQL.replace('ORDER BY', 'AND s.program_type = $1 ORDER BY')
+    : LIST_SQL
+  const rows = await query(sql, hasFilter ? [rawType] : [])
   // De-dupe students who have multiple enrollments: keep latest enrollment
   const seen = new Map()
   for (const r of rows) {
@@ -132,7 +163,9 @@ router.get('/:id/attendance', async (req, res) => {
 
 // ── POST /api/students ────────────────────────────────────────────────────────
 router.post('/', async (req, res) => {
+  await ensureTrainingPlacementSchema()
   const b = req.body
+  const purpose = (b.purpose || 'TRAINING').toString().toUpperCase() === 'PLACEMENT' ? 'PLACEMENT' : 'TRAINING'
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -154,7 +187,8 @@ router.post('/', async (req, res) => {
     const firstName = parts[0] || ''
     const lastName = parts.slice(1).join(' ') || null
     const email = (b.email || '').trim().toLowerCase()
-    const status = (b.status || 'Active').toLowerCase()
+    const isPlaced = String(b.placementStatus || '').trim().toLowerCase() === 'placed'
+    const status = isPlaced ? 'inactive' : (b.status || 'Active').toLowerCase()
 
     // Ensure 'student' role exists
     await client.query(
@@ -185,30 +219,61 @@ router.post('/', async (req, res) => {
       [userId],
     )
 
+    const placementRoleVal = b.placementTargetRole || b.placementRole || null
+    const placementStatusVal = b.placementStatus || (purpose === 'PLACEMENT' ? 'In Progress' : 'Active')
+
+    let assignedTrainerId = b.assignedTrainerId ? Number(b.assignedTrainerId) : null
+    let assignedTrainerName = b.assignedTrainer || null
+    if (assignedTrainerId && !assignedTrainerName) {
+      const tr = (await client.query(`SELECT name FROM staff WHERE id = $1 AND deleted_at IS NULL`, [assignedTrainerId])).rows[0]
+      if (tr) assignedTrainerName = tr.name
+    }
+
     // Insert student linked to `user_id`
     const sRow = (await client.query(`
       INSERT INTO students (student_no, user_id, first_name, last_name, date_of_birth, gender,
                             phone, whatsapp, email, address, parent_name, parent_phone,
-                            photo_url, admission_date, status)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+                            photo_url, admission_date, status, purpose, program_type,
+                            qualification, department, institution, year_of_passing, percentage,
+                            experience_years, company_name, assigned_trainer_id, assigned_trainer, training_status,
+                            placement_role, placement_target_role, placement_status)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)
       RETURNING id
     `, [
       studentNo, userId, firstName, lastName,
-      b.dob, (b.gender || 'male').toLowerCase(),
-      b.phone, b.whatsapp || b.phone, email, b.address,
-      b.parentName, b.parentPhone,
+      b.dob || '2000-01-01', (b.gender || 'male').toLowerCase(),
+      b.phone, b.whatsapp || b.phone, email, b.address || '—',
+      b.parentName || '—', b.parentPhone || b.phone,
       b.photo || null,
-      b.admissionDate,
+      b.admissionDate || kolkataToday(),
       status,
+      purpose, purpose,
+      b.qualification || null, b.department || null, b.institution || null,
+      b.yearOfPassing || null, b.percentage || null,
+      b.experienceYears || null, b.companyName || null,
+      assignedTrainerId, assignedTrainerName, b.trainingStatus || 'Ongoing',
+      placementRoleVal, placementRoleVal, placementStatusVal,
     ])).rows[0]
 
     const initialPayment = Number(b.initialPayment || 0)
     const initialPaymentDate = b.initialPaymentDate || b.admissionDate || kolkataToday()
     const nextDueDate = addDays(initialPaymentDate, 14)
+    const totalFee = Number(b.totalFees || 0)
+    const discount = Number(b.discount || 0)
+    const net = Math.max(0, totalFee - discount)
 
-    // Create enrollment if course+batch provided
     let enrollmentId = null
-    if (b.course && b.batch) {
+    let placementAccountId = null
+
+    if (purpose === 'PLACEMENT') {
+      const pfaStatus = initialPayment >= net && net > 0 ? 'paid' : initialPayment > 0 ? 'partial' : 'pending'
+      const pfaRow = (await client.query(`
+        INSERT INTO placement_fee_accounts (student_id, total_fee, discount_amount, amount_paid, due_date, status, notes)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING id
+      `, [sRow.id, totalFee, discount, initialPayment, initialPayment < net ? nextDueDate : initialPaymentDate, pfaStatus, b.adminNotes || 'Placement fee account'])).rows[0]
+      placementAccountId = pfaRow.id
+    } else if (b.course && b.batch) {
       const course = (await client.query(`SELECT id FROM courses WHERE name = $1 AND deleted_at IS NULL`, [b.course])).rows[0]
       const batch = course
         ? (await client.query(
@@ -221,13 +286,9 @@ router.post('/', async (req, res) => {
           INSERT INTO enrollments (student_id, course_id, batch_id, enrolled_on, total_fee, discount_amount, status)
           VALUES ($1,$2,$3,$4,$5,$6,'active')
           RETURNING id
-        `, [sRow.id, course.id, batch.id, b.admissionDate || kolkataToday(), Number(b.totalFees || 0), Number(b.discount || 0)])).rows[0]
+        `, [sRow.id, course.id, batch.id, b.admissionDate || kolkataToday(), totalFee, discount])).rows[0]
         enrollmentId = eRow.id
 
-        // Create installment with due date 14 days after initial payment
-        const totalFee = Number(b.totalFees || 0)
-        const discount = Number(b.discount || 0)
-        const net = Math.max(0, totalFee - discount)
         if (net > 0) {
           await client.query(`
             INSERT INTO student_fee_installments (enrollment_id, installment_no, due_date, amount_due, status)
@@ -239,12 +300,21 @@ router.post('/', async (req, res) => {
 
     // Record initial payment if provided
     let initialPaymentId = null
-    if (initialPayment > 0 && enrollmentId) {
+    if (initialPayment > 0 && (enrollmentId || placementAccountId)) {
       const payRow = (await client.query(`
-        INSERT INTO payments (student_id, payment_date, amount, method, remarks, status)
-        VALUES ($1, $2, $3, $4, 'Initial payment', 'completed')
+        INSERT INTO payments (student_id, placement_account_id, payment_date, amount, method, reference_no, remarks, received_by, status)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'completed')
         RETURNING id
-      `, [sRow.id, initialPaymentDate, initialPayment, (b.paymentMethod || 'cash').toLowerCase().replace(' ', '_')])).rows[0]
+      `, [
+        sRow.id,
+        placementAccountId,
+        initialPaymentDate,
+        initialPayment,
+        (b.paymentMethod || 'cash').toLowerCase().replace(/\s+/g, '_'),
+        b.referenceNo || null,
+        b.adminNotes || 'Initial payment',
+        req.user?.id ?? null,
+      ])).rows[0]
       initialPaymentId = payRow.id
 
       // Allocate to first installment
@@ -284,7 +354,8 @@ router.post('/', async (req, res) => {
       name: fullName,
       phone: b.phone,
       email,
-      course: b.course || '',
+      purpose,
+      course: purpose === 'PLACEMENT' ? (placementRoleVal || '') : (b.course || ''),
       batch: b.batch || '',
       admissionDate: b.admissionDate || initialPaymentDate,
       totalFee: netNum,
@@ -324,23 +395,46 @@ router.put('/:id', async (req, res) => {
   const firstName = parts[0] || ''
   const lastName = parts.slice(1).join(' ') || null
   const email = (b.email || '').trim().toLowerCase()
-  const status = (b.status || 'active').toLowerCase()
+  const isPlaced = String(b.placementStatus || '').trim().toLowerCase() === 'placed'
+  const status = isPlaced ? 'inactive' : (b.status || 'active').toLowerCase()
 
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
+    const hasTrainerIdField = b.assignedTrainerId !== undefined
+    const nextTrainerId = b.assignedTrainerId ? Number(b.assignedTrainerId) : null
+    let nextTrainerName = b.assignedTrainer ?? null
+    if (hasTrainerIdField && nextTrainerId && !nextTrainerName) {
+      const tr = (await client.query(`SELECT name FROM staff WHERE id = $1 AND deleted_at IS NULL`, [nextTrainerId])).rows[0]
+      if (tr) nextTrainerName = tr.name
+    } else if (hasTrainerIdField && !nextTrainerId) {
+      nextTrainerName = null
+    }
+
     const result = (await client.query(`
       UPDATE students SET first_name = $1, last_name = $2, date_of_birth = $3, gender = $4,
              phone = $5, whatsapp = $6, email = $7, address = $8, parent_name = $9,
-             parent_phone = $10, photo_url = $11, status = $12
-       WHERE student_no = $13 AND deleted_at IS NULL
+             parent_phone = $10, photo_url = $11, status = $12,
+             assigned_trainer = CASE WHEN $20::boolean THEN $13 ELSE COALESCE($13, assigned_trainer) END,
+             assigned_trainer_id = CASE WHEN $20::boolean THEN $21::integer ELSE assigned_trainer_id END,
+             training_status = COALESCE($14, training_status),
+             placement_role = COALESCE($15, placement_role),
+             placement_target_role = COALESCE($15, placement_target_role),
+             placement_status = COALESCE($16, placement_status),
+             qualification = COALESCE($17, qualification),
+             experience_years = COALESCE($18, experience_years)
+       WHERE student_no = $19 AND deleted_at IS NULL
        RETURNING id, user_id
     `, [
-      firstName, lastName, b.dob, (b.gender || 'male').toLowerCase(),
-      b.phone, b.whatsapp || b.phone, email, b.address,
-      b.parentName, b.parentPhone, b.photo || null,
+      firstName, lastName, b.dob || '2000-01-01', (b.gender || 'male').toLowerCase(),
+      b.phone, b.whatsapp || b.phone, email, b.address || '—',
+      b.parentName || '—', b.parentPhone || b.phone, b.photo || null,
       status,
+      nextTrainerName, b.trainingStatus ?? null,
+      b.placementRole ?? null, b.placementStatus ?? null,
+      b.qualification ?? null, b.experienceYears ?? null,
       req.params.id,
+      hasTrainerIdField, nextTrainerId,
     ])).rows
     if (!result.length) throw new HttpError(404, 'Student not found', 'NOT_FOUND')
     const studentDbId = result[0].id

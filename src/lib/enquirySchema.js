@@ -21,12 +21,15 @@ export async function ensureEnquirySchema() {
       ADD COLUMN IF NOT EXISTS percentage VARCHAR(20),
       ADD COLUMN IF NOT EXISTS purpose VARCHAR(40),
       ADD COLUMN IF NOT EXISTS course_interest VARCHAR(150),
+      ADD COLUMN IF NOT EXISTS placement_target_role VARCHAR(150),
       ADD COLUMN IF NOT EXISTS current_status VARCHAR(50),
       ADD COLUMN IF NOT EXISTS experience_years VARCHAR(30),
       ADD COLUMN IF NOT EXISTS company_name VARCHAR(150),
       ADD COLUMN IF NOT EXISTS referral_name VARCHAR(120),
       ADD COLUMN IF NOT EXISTS photo_url TEXT,
-      ADD COLUMN IF NOT EXISTS declaration_accepted BOOLEAN NOT NULL DEFAULT FALSE
+      ADD COLUMN IF NOT EXISTS declaration_accepted BOOLEAN NOT NULL DEFAULT FALSE,
+      ADD COLUMN IF NOT EXISTS approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      ADD COLUMN IF NOT EXISTS converted_at TIMESTAMPTZ
   `)
   await query(`ALTER TABLE enquiries DROP CONSTRAINT IF EXISTS enquiries_status_check`)
   await query(`

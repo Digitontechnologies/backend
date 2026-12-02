@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { query } from '../config/db.js'
 import { addDays, kolkataToday } from '../lib/autoInvoices.js'
 import { HttpError } from '../middleware/errorHandler.js'
+import { ensureTrainingPlacementSchema } from '../lib/trainingPlacementSchema.js'
 
 const router = Router()
 
@@ -179,6 +180,141 @@ router.get('/reports', async (req, res) => {
   })
 })
 
+// ── GET /api/dashboard/training-reports ───────────────────────────────────────
+router.get('/training-reports', async (_req, res) => {
+  await ensureTrainingPlacementSchema()
+  const [summaryRow, courseWise, trainerWise, feeRow] = await Promise.all([
+    query(`
+      SELECT COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE training_status = 'Completed')::int AS completed,
+             COUNT(*) FILTER (WHERE training_status != 'Completed')::int AS ongoing
+        FROM students
+       WHERE deleted_at IS NULL AND purpose = 'TRAINING'
+    `),
+    query(`
+      SELECT COALESCE(c.name, 'Unassigned') AS name, COUNT(DISTINCT s.id)::int AS count
+        FROM students s
+        LEFT JOIN enrollments e ON e.student_id = s.id AND e.status IN ('active','completed')
+        LEFT JOIN courses c ON c.id = e.course_id
+       WHERE s.deleted_at IS NULL AND s.purpose = 'TRAINING'
+       GROUP BY c.name
+       ORDER BY count DESC, name
+    `),
+    query(`
+      SELECT COALESCE(NULLIF(TRIM(s.assigned_trainer), ''),
+                      NULLIF(TRIM(COALESCE(st.first_name,'') || ' ' || COALESCE(st.last_name,'')), ''),
+                      'Unassigned') AS name,
+             COUNT(DISTINCT s.id)::int AS count
+        FROM students s
+        LEFT JOIN enrollments e ON e.student_id = s.id AND e.status IN ('active','completed')
+        LEFT JOIN courses c ON c.id = e.course_id
+        LEFT JOIN batches b ON b.id = e.batch_id
+        LEFT JOIN staff st ON st.id = COALESCE(b.instructor_id, c.instructor_id)
+       WHERE s.deleted_at IS NULL AND s.purpose = 'TRAINING'
+       GROUP BY 1
+       ORDER BY count DESC, name
+    `),
+    query(`
+      SELECT COALESCE(SUM(GREATEST(0, e.total_fee - e.discount_amount)), 0)::numeric AS total_fees,
+             COALESCE(SUM((SELECT COALESCE(SUM(i.amount_paid), 0) FROM student_fee_installments i WHERE i.enrollment_id = e.id)), 0)::numeric AS collected_fees
+        FROM enrollments e
+        JOIN students s ON s.id = e.student_id
+       WHERE s.deleted_at IS NULL AND s.purpose = 'TRAINING' AND e.status IN ('active','completed')
+    `),
+  ])
+
+  const totalFees = Number(feeRow[0]?.total_fees ?? 0)
+  const collectedFees = Number(feeRow[0]?.collected_fees ?? 0)
+
+  res.json({
+    totalTrainingStudents: Number(summaryRow[0]?.total ?? 0),
+    completedStudents: Number(summaryRow[0]?.completed ?? 0),
+    ongoingStudents: Number(summaryRow[0]?.ongoing ?? 0),
+    totalTrainingFees: totalFees,
+    collectedFees,
+    pendingFees: Math.max(0, totalFees - collectedFees),
+    courseWise,
+    trainerWise,
+  })
+})
+
+// ── GET /api/dashboard/placement-reports ──────────────────────────────────────
+router.get('/placement-reports', async (_req, res) => {
+  await ensureTrainingPlacementSchema()
+  const [summaryRow, requirementWise, feeRow, interviewRow] = await Promise.all([
+    query(`
+      SELECT COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE placement_status = 'Placed')::int AS placed,
+             COUNT(*) FILTER (WHERE placement_status = 'Not Placed')::int AS not_placed,
+             COUNT(*) FILTER (WHERE placement_status NOT IN ('Placed','Not Placed'))::int AS active
+        FROM students
+       WHERE deleted_at IS NULL AND program_type = 'PLACEMENT'
+    `),
+    query(`
+      SELECT COALESCE(NULLIF(TRIM(placement_target_role), ''), NULLIF(TRIM(placement_role), ''), 'General Placement') AS name,
+             COUNT(*)::int AS count
+        FROM students
+       WHERE deleted_at IS NULL AND program_type = 'PLACEMENT'
+       GROUP BY 1
+       ORDER BY count DESC, name
+    `),
+    query(`
+      SELECT (
+               COALESCE((
+                 SELECT SUM(GREATEST(0, pfa.total_fee - pfa.discount_amount))
+                   FROM placement_fee_accounts pfa
+                   JOIN students s ON s.id = pfa.student_id
+                  WHERE s.deleted_at IS NULL AND s.program_type = 'PLACEMENT'
+               ), 0)
+               +
+               COALESCE((
+                 SELECT SUM(GREATEST(0, e.total_fee - e.discount_amount))
+                   FROM enrollments e
+                   JOIN students s ON s.id = e.student_id
+                  WHERE s.deleted_at IS NULL AND s.program_type = 'PLACEMENT'
+                    AND e.status IN ('active','completed')
+                    AND NOT EXISTS (SELECT 1 FROM placement_fee_accounts pfa WHERE pfa.student_id = s.id)
+               ), 0)
+             )::numeric AS total_fees,
+             COALESCE((
+               SELECT SUM(p.amount)
+                 FROM payments p
+                 JOIN students s ON s.id = p.student_id
+                WHERE s.deleted_at IS NULL AND s.program_type = 'PLACEMENT' AND p.status = 'completed'
+             ), 0)::numeric AS collected_fees
+    `),
+    query(`
+      SELECT COUNT(*)::int AS total_interviews,
+             COUNT(*) FILTER (WHERE LOWER(COALESCE(feedback,'')) ~ '(selected|offer|hired|cleared|passed)')::int AS selected_count,
+             COUNT(*) FILTER (WHERE LOWER(COALESCE(feedback,'')) ~ '(reject|not selected|failed)')::int AS rejected_count
+        FROM placement_interviews pi
+        LEFT JOIN students s ON s.id = pi.student_id
+       WHERE s.id IS NULL OR (s.deleted_at IS NULL AND s.program_type = 'PLACEMENT')
+    `),
+  ])
+
+  const totalFees = Number(feeRow[0]?.total_fees ?? 0)
+  const amountCollected = Number(feeRow[0]?.collected_fees ?? 0)
+  const totalInterviews = Number(interviewRow[0]?.total_interviews ?? 0)
+  const selectedCount = Number(interviewRow[0]?.selected_count ?? 0)
+  const rejectedCount = Number(interviewRow[0]?.rejected_count ?? 0)
+
+  res.json({
+    totalPlacementStudents: Number(summaryRow[0]?.total ?? 0),
+    placedStudents: Number(summaryRow[0]?.placed ?? 0),
+    notPlacedStudents: Number(summaryRow[0]?.not_placed ?? 0),
+    activeStudents: Number(summaryRow[0]?.active ?? 0),
+    totalPlacementFees: totalFees,
+    amountCollected,
+    pendingFees: Math.max(0, totalFees - amountCollected),
+    totalInterviews,
+    selectedCount,
+    rejectedCount,
+    pendingInterviewCount: Math.max(0, totalInterviews - selectedCount - rejectedCount),
+    requirementWise,
+  })
+})
+
 router.get('/stats', async (_req, res) => {
   // Run all aggregate queries in parallel
   const [
@@ -280,12 +416,298 @@ router.get('/stats', async (_req, res) => {
       id: r.id,
       name: r.name,
       course: r.course ?? '',
-      admissionDate: r.admissionDate?.toISOString?.().slice(0, 10) ?? '',
+      admissionDate: r.admissionDate?.toISOString?.().slice(0, 10) ?? String(r.admissionDate || '').slice(0, 10),
       status: r.status ? r.status.charAt(0).toUpperCase() + r.status.slice(1) : '',
     })),
     courseDistribution,
     revenueMonthly: revenueExpenses,
     admissionsMonthly: admissions,
+  })
+})
+
+// ── GET /api/dashboard/training-stats ─────────────────────────────────────────
+router.get('/training-stats', async (_req, res) => {
+  await ensureTrainingPlacementSchema()
+  const today = kolkataToday()
+
+  const [
+    countsRow,
+    feeRow,
+    attendanceRow,
+    courseDistribution,
+    revenueExpenses,
+    admissions,
+    recentStudents,
+  ] = await Promise.all([
+    query(`
+      SELECT COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE status = 'active')::int AS active,
+             COUNT(*) FILTER (WHERE training_status = 'Completed')::int AS completed
+        FROM students
+       WHERE deleted_at IS NULL AND program_type = 'TRAINING'
+    `),
+    query(`
+      SELECT COALESCE((
+               SELECT SUM(GREATEST(0, e.total_fee - e.discount_amount))
+                 FROM enrollments e
+                 JOIN students s ON s.id = e.student_id
+                WHERE s.deleted_at IS NULL AND s.program_type = 'TRAINING' AND e.status IN ('active','completed')
+             ), 0)::numeric AS total_fees,
+             COALESCE((
+               SELECT SUM(p.amount)
+                 FROM payments p
+                 JOIN students s ON s.id = p.student_id
+                WHERE s.deleted_at IS NULL AND s.program_type = 'TRAINING' AND p.status = 'completed'
+             ), 0)::numeric AS collected_fees
+    `),
+    query(`
+      SELECT COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE sa.status IN ('present','late'))::int AS present
+        FROM student_attendance sa
+        JOIN students s ON s.id = sa.student_id
+       WHERE sa.attendance_date = $1::date
+         AND s.deleted_at IS NULL
+         AND s.program_type = 'TRAINING'
+    `, [today]),
+    query(`
+      SELECT c.name,
+             COUNT(DISTINCT s.id)::int AS value
+        FROM courses c
+        LEFT JOIN enrollments e ON e.course_id = c.id AND e.status IN ('active','completed')
+        LEFT JOIN students s ON s.id = e.student_id AND s.deleted_at IS NULL AND s.program_type = 'TRAINING'
+       WHERE c.deleted_at IS NULL
+       GROUP BY c.name
+       ORDER BY c.name
+    `),
+    query(`
+      WITH months AS (
+        SELECT TO_CHAR(d, 'Mon') AS month, d AS start_date,
+               (d + INTERVAL '1 month' - INTERVAL '1 day')::date AS end_date
+          FROM generate_series(
+                 DATE_TRUNC('month', NOW()) - INTERVAL '5 months',
+                 DATE_TRUNC('month', NOW()),
+                 '1 month'
+               ) AS d
+      )
+      SELECT m.month,
+             COALESCE((
+               SELECT SUM(p.amount)::int
+                 FROM payments p
+                 JOIN students s ON s.id = p.student_id
+                WHERE p.payment_date BETWEEN m.start_date AND m.end_date
+                  AND p.status = 'completed'
+                  AND s.deleted_at IS NULL
+                  AND s.program_type = 'TRAINING'
+             ), 0) AS revenue,
+             COALESCE((
+               SELECT SUM(ex.amount)::int
+                 FROM expenses ex
+                WHERE ex.expense_date BETWEEN m.start_date AND m.end_date
+             ), 0) AS expenses
+        FROM months m
+       ORDER BY m.start_date
+    `),
+    query(`
+      WITH months AS (
+        SELECT TO_CHAR(d, 'Mon') AS month, d AS start_date,
+               (d + INTERVAL '1 month' - INTERVAL '1 day')::date AS end_date
+          FROM generate_series(
+                 DATE_TRUNC('month', NOW()) - INTERVAL '5 months',
+                 DATE_TRUNC('month', NOW()),
+                 '1 month'
+               ) AS d
+      )
+      SELECT m.month,
+             COUNT(s.id)::int AS admissions
+        FROM months m
+        LEFT JOIN students s
+          ON s.admission_date BETWEEN m.start_date AND m.end_date
+         AND s.deleted_at IS NULL
+         AND s.program_type = 'TRAINING'
+       GROUP BY m.month, m.start_date
+       ORDER BY m.start_date
+    `),
+    query(`
+      SELECT s.student_no AS id,
+             TRIM(COALESCE(s.first_name,'') || ' ' || COALESCE(s.last_name,'')) AS name,
+             COALESCE(c.name, '—') AS course,
+             s.admission_date AS "admissionDate",
+             s.status
+        FROM students s
+        LEFT JOIN enrollments e ON e.student_id = s.id AND e.status IN ('active','completed')
+        LEFT JOIN courses c ON c.id = e.course_id
+       WHERE s.deleted_at IS NULL AND s.program_type = 'TRAINING'
+       ORDER BY s.admission_date DESC, s.id DESC
+       LIMIT 5
+    `),
+  ])
+
+  const totalFees = Number(feeRow[0]?.total_fees ?? 0)
+  const feesCollected = Number(feeRow[0]?.collected_fees ?? 0)
+  const attTotal = Number(attendanceRow[0]?.total ?? 0)
+  const attPresent = Number(attendanceRow[0]?.present ?? 0)
+  const todaysAttendance = attTotal > 0 ? `${Math.round((attPresent / attTotal) * 100)}%` : '—'
+  const lastAdm = admissions[admissions.length - 1]?.admissions ?? 0
+
+  res.json({
+    totalTrainingStudents: Number(countsRow[0]?.total ?? 0),
+    activeStudents: Number(countsRow[0]?.active ?? 0),
+    completedStudents: Number(countsRow[0]?.completed ?? 0),
+    totalTrainingFees: totalFees,
+    feesCollected,
+    pendingFees: Math.max(0, totalFees - feesCollected),
+    todaysAttendance,
+    newAdmissions: Number(lastAdm),
+    revenueMonthly: revenueExpenses,
+    courseDistribution,
+    admissionsMonthly: admissions,
+    recentStudents: recentStudents.map((r) => ({
+      id: r.id,
+      name: r.name,
+      course: r.course ?? '',
+      admissionDate: r.admissionDate?.toISOString?.().slice(0, 10) ?? String(r.admissionDate || '').slice(0, 10),
+      status: r.status ? r.status.charAt(0).toUpperCase() + r.status.slice(1) : '',
+    })),
+  })
+})
+
+// ── GET /api/dashboard/placement-stats ────────────────────────────────────────
+router.get('/placement-stats', async (_req, res) => {
+  await ensureTrainingPlacementSchema()
+
+  const [
+    countsRow,
+    feeRow,
+    roleDistribution,
+    revenueExpenses,
+    admissions,
+    recentStudents,
+  ] = await Promise.all([
+    query(`
+      SELECT COUNT(*)::int AS total,
+             COUNT(*) FILTER (WHERE status = 'active' AND placement_status NOT IN ('Placed','Not Placed'))::int AS active,
+             COUNT(*) FILTER (WHERE placement_status = 'Placed')::int AS placed,
+             COUNT(*) FILTER (WHERE placement_status = 'Not Placed')::int AS not_placed
+        FROM students
+       WHERE deleted_at IS NULL AND program_type = 'PLACEMENT'
+    `),
+    query(`
+      SELECT (
+               COALESCE((
+                 SELECT SUM(GREATEST(0, pfa.total_fee - pfa.discount_amount))
+                   FROM placement_fee_accounts pfa
+                   JOIN students s ON s.id = pfa.student_id
+                  WHERE s.deleted_at IS NULL AND s.program_type = 'PLACEMENT'
+               ), 0)
+               +
+               COALESCE((
+                 SELECT SUM(GREATEST(0, e.total_fee - e.discount_amount))
+                   FROM enrollments e
+                   JOIN students s ON s.id = e.student_id
+                  WHERE s.deleted_at IS NULL AND s.program_type = 'PLACEMENT'
+                    AND e.status IN ('active','completed')
+                    AND NOT EXISTS (SELECT 1 FROM placement_fee_accounts pfa WHERE pfa.student_id = s.id)
+               ), 0)
+             )::numeric AS total_fees,
+             COALESCE((
+               SELECT SUM(p.amount)
+                 FROM payments p
+                 JOIN students s ON s.id = p.student_id
+                WHERE s.deleted_at IS NULL AND s.program_type = 'PLACEMENT' AND p.status = 'completed'
+             ), 0)::numeric AS collected_fees
+    `),
+    query(`
+      SELECT COALESCE(NULLIF(TRIM(placement_target_role), ''), NULLIF(TRIM(placement_role), ''), 'General Placement') AS name,
+             COUNT(*)::int AS value
+        FROM students
+       WHERE deleted_at IS NULL AND program_type = 'PLACEMENT'
+       GROUP BY 1
+       ORDER BY value DESC, name
+    `),
+    query(`
+      WITH months AS (
+        SELECT TO_CHAR(d, 'Mon') AS month, d AS start_date,
+               (d + INTERVAL '1 month' - INTERVAL '1 day')::date AS end_date
+          FROM generate_series(
+                 DATE_TRUNC('month', NOW()) - INTERVAL '5 months',
+                 DATE_TRUNC('month', NOW()),
+                 '1 month'
+               ) AS d
+      )
+      SELECT m.month,
+             COALESCE((
+               SELECT SUM(p.amount)::int
+                 FROM payments p
+                 JOIN students s ON s.id = p.student_id
+                WHERE p.payment_date BETWEEN m.start_date AND m.end_date
+                  AND p.status = 'completed'
+                  AND s.deleted_at IS NULL
+                  AND s.program_type = 'PLACEMENT'
+             ), 0) AS revenue,
+             COALESCE((
+               SELECT SUM(ex.amount)::int
+                 FROM expenses ex
+                WHERE ex.expense_date BETWEEN m.start_date AND m.end_date
+             ), 0) AS expenses
+        FROM months m
+       ORDER BY m.start_date
+    `),
+    query(`
+      WITH months AS (
+        SELECT TO_CHAR(d, 'Mon') AS month, d AS start_date,
+               (d + INTERVAL '1 month' - INTERVAL '1 day')::date AS end_date
+          FROM generate_series(
+                 DATE_TRUNC('month', NOW()) - INTERVAL '5 months',
+                 DATE_TRUNC('month', NOW()),
+                 '1 month'
+               ) AS d
+      )
+      SELECT m.month,
+             COUNT(s.id)::int AS admissions
+        FROM months m
+        LEFT JOIN students s
+          ON s.admission_date BETWEEN m.start_date AND m.end_date
+         AND s.deleted_at IS NULL
+         AND s.program_type = 'PLACEMENT'
+       GROUP BY m.month, m.start_date
+       ORDER BY m.start_date
+    `),
+    query(`
+      SELECT s.student_no AS id,
+             TRIM(COALESCE(s.first_name,'') || ' ' || COALESCE(s.last_name,'')) AS name,
+             COALESCE(NULLIF(TRIM(s.placement_target_role), ''), NULLIF(TRIM(s.placement_role), ''), '—') AS role,
+             s.admission_date AS "admissionDate",
+             s.placement_status AS status
+        FROM students s
+       WHERE s.deleted_at IS NULL AND s.program_type = 'PLACEMENT'
+       ORDER BY s.admission_date DESC, s.id DESC
+       LIMIT 5
+    `),
+  ])
+
+  const totalFees = Number(feeRow[0]?.total_fees ?? 0)
+  const feesCollected = Number(feeRow[0]?.collected_fees ?? 0)
+  const lastAdm = admissions[admissions.length - 1]?.admissions ?? 0
+
+  res.json({
+    totalPlacementStudents: Number(countsRow[0]?.total ?? 0),
+    activeStudents: Number(countsRow[0]?.active ?? 0),
+    placedStudents: Number(countsRow[0]?.placed ?? 0),
+    notPlacedStudents: Number(countsRow[0]?.not_placed ?? 0),
+    totalPlacementFees: totalFees,
+    feesCollected,
+    pendingFees: Math.max(0, totalFees - feesCollected),
+    newAdmissions: Number(lastAdm),
+    revenueMonthly: revenueExpenses,
+    roleDistribution,
+    admissionsMonthly: admissions,
+    recentStudents: recentStudents.map((r) => ({
+      id: r.id,
+      name: r.name,
+      role: r.role ?? '—',
+      admissionDate: r.admissionDate?.toISOString?.().slice(0, 10) ?? String(r.admissionDate || '').slice(0, 10),
+      status: r.status || 'In Progress',
+    })),
   })
 })
 

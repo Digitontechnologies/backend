@@ -15,9 +15,13 @@ export const env = {
   databaseUrl: process.env.DATABASE_URL || '',
   corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173')
     .split(',').map((s) => s.trim()).filter(Boolean),
-  resendApiKey: (process.env.RESEND_API_KEY || '').trim(),
-  emailFrom: (process.env.EMAIL_FROM || 'Digiton Technologies <info@digitontechnologies.com>').trim(),
-  adminNotificationEmail: (process.env.ADMIN_NOTIFICATION_EMAIL || 'info@digitontechnologies.com').trim(),
+  smtpHost: (process.env.SMTP_HOST || 'mail.digitontechnologies.com').trim(),
+  smtpPort: Number(process.env.SMTP_PORT) || 465,
+  smtpSecure: String(process.env.SMTP_SECURE || 'true').trim().toLowerCase() !== 'false',
+  smtpUser: (process.env.SMTP_USER || 'admin@digitontechnologies.com').trim(),
+  smtpPass: process.env.SMTP_PASS || '',
+  emailFrom: (process.env.EMAIL_FROM || 'Digiton Technologies <admin@digitontechnologies.com>').trim(),
+  adminNotificationEmail: (process.env.ADMIN_NOTIFICATION_EMAIL || 'admin@digitontechnologies.com').trim(),
 }
 
 /** Returns a list of configuration problems (empty = OK). Never exposes credentials. */
@@ -43,4 +47,9 @@ export function describeDb() {
   } catch {
     return '(invalid DATABASE_URL)'
   }
+}
+
+/** Safe-to-log description of the SMTP configuration (never exposes password). */
+export function describeSmtp() {
+  return `${env.smtpUser}@${env.smtpHost}:${env.smtpPort} (secure: ${env.smtpSecure})`
 }

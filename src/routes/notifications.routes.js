@@ -60,4 +60,19 @@ router.put('/mark-all-read', async (_req, res) => {
   res.json({ ok: true })
 })
 
+router.delete('/clear-all', async (_req, res) => {
+  await query(`DELETE FROM notifications`)
+  broadcastEvent('notification_deleted', { all: true })
+  res.json({ ok: true })
+})
+
+router.delete('/:id', async (req, res) => {
+  const dbId = Number((req.params.id || '').replace(/^n/i, ''))
+  if (!dbId) throw new HttpError(400, 'Invalid notification ID', 'INVALID_ID')
+  const result = await query(`DELETE FROM notifications WHERE id = $1 RETURNING id`, [dbId])
+  if (!result.length) throw new HttpError(404, 'Notification not found', 'NOT_FOUND')
+  broadcastEvent('notification_deleted', { id: req.params.id })
+  res.json({ ok: true })
+})
+
 export default router

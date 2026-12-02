@@ -56,6 +56,8 @@ export async function generatePaymentReceiptPdf(paymentNumericId) {
            p.remarks,
            r.receipt_no,
            s.student_no,
+           s.program_type,
+           COALESCE(NULLIF(TRIM(s.placement_target_role), ''), NULLIF(TRIM(s.placement_role), ''), '') AS placement_role,
            s.email AS student_email,
            TRIM(COALESCE(s.first_name,'') || ' ' || COALESCE(s.last_name,'')) AS student_name
       FROM payments p
@@ -86,12 +88,19 @@ export async function generatePaymentReceiptPdf(paymentNumericId) {
   `, [p.student_id, p.payment_date, p.payment_id]))[0]
 
   const settings = await getAppSettings()
+  const isPlacement = (p.program_type || '').toUpperCase() === 'PLACEMENT'
   const totalCourseFee = Math.max(0, Number(enrollRow?.total_fee ?? 0) - Number(enrollRow?.discount_amount ?? 0))
   const previousPaid = Number(prevRow?.prev_paid ?? 0)
   const currentPaid = Number(p.amount)
   const totalPaidTillDate = previousPaid + currentPaid
   const remaining = Math.max(0, totalCourseFee - totalPaidTillDate)
-  const status = remaining === 0 ? 'Paid' : totalPaidTillDate > 0 ? 'Partially Paid' : 'Pending'
+  const status = isPlacement
+    ? 'Paid'
+    : remaining === 0
+      ? 'Paid'
+      : totalPaidTillDate > 0
+        ? 'Partially Paid'
+        : 'Pending'
   const payDateStr = p.payment_date?.toISOString?.().slice(0, 10) ?? String(p.payment_date || '').slice(0, 10)
 
   const detail = {
@@ -99,11 +108,12 @@ export async function generatePaymentReceiptPdf(paymentNumericId) {
     paymentId: `PAY-${p.payment_id}`,
     paymentDate: payDateStr,
     branchName: settings.branchName,
+    programType: isPlacement ? 'PLACEMENT' : 'TRAINING',
     studentName: p.student_name,
     studentId: p.student_no,
     studentEmail: p.student_email,
-    courseName: enrollRow?.course_name ?? '—',
-    batchName: enrollRow?.batch_name ?? '—',
+    courseName: isPlacement ? (p.placement_role || 'Placement Program') : (enrollRow?.course_name ?? '—'),
+    batchName: isPlacement ? 'Placement' : (enrollRow?.batch_name ?? '—'),
     totalCourseFee,
     previousPaid,
     currentPaid,
@@ -164,7 +174,12 @@ export async function generatePaymentReceiptPdf(paymentNumericId) {
       ['Payment Date', fmtDate(payDateStr)],
       ['Branch Name', detail.branchName],
     ])
-    drawCardRows(36 + colW + 14, 'Student Information', [
+    drawCardRows(36 + colW + 14, 'Student Information', isPlacement ? [
+      ['Student Name', detail.studentName],
+      ['Student ID', detail.studentId],
+      ['Program', 'Training & Placement'],
+      ['Target Role', detail.courseName],
+    ] : [
       ['Student Name', detail.studentName],
       ['Student ID', detail.studentId],
       ['Course Name', detail.courseName],
@@ -175,16 +190,18 @@ export async function generatePaymentReceiptPdf(paymentNumericId) {
     let y = cardY + 118
     doc.roundedRect(36, y, W, 24, 6).fillAndStroke('#F6F8FC', '#E7EAF0')
     doc.roundedRect(48, y + 7, 3, 10, 1.5).fill('#00BF63')
-    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text('FEE SUMMARY', 56, y + 8)
+    doc.fillColor('#172033').font('Helvetica-Bold').fontSize(9).text(isPlacement ? 'PAYMENT SUMMARY' : 'FEE SUMMARY', 56, y + 8)
     y += 24
 
-    const summaryRows = [
-      ['Total Course Fee', money(totalCourseFee), 'normal'],
-      ['Previous Paid Amount', money(previousPaid), 'normal'],
-      ['Current Payment Amount', money(currentPaid), 'green'],
-      ['Total Paid Till Date', money(totalPaidTillDate), 'normal'],
-      ['Remaining Pending Balance', remaining > 0 ? money(remaining) : `${money(0)} (Cleared)`, remaining > 0 ? 'due' : 'cleared'],
-    ]
+    const summaryRows = isPlacement
+      ? [['Paid Amount', money(currentPaid), 'green']]
+      : [
+          ['Total Course Fee', money(totalCourseFee), 'normal'],
+          ['Previous Paid Amount', money(previousPaid), 'normal'],
+          ['Current Payment Amount', money(currentPaid), 'green'],
+          ['Total Paid Till Date', money(totalPaidTillDate), 'normal'],
+          ['Remaining Pending Balance', remaining > 0 ? money(remaining) : `${money(0)} (Cleared)`, remaining > 0 ? 'due' : 'cleared'],
+        ]
 
     summaryRows.forEach(([label, val, mode]) => {
       const rowH = mode === 'green' ? 28 : 24

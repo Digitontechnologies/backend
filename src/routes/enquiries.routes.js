@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs'
 import { query, pool } from '../config/db.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { ensureEnquirySchema } from '../lib/enquirySchema.js'
+import { ensureTrainingPlacementSchema } from '../lib/trainingPlacementSchema.js'
 import { addDays, kolkataToday, syncEnrollmentInvoice } from '../lib/autoInvoices.js'
 import { triggerEnquiryEmails, triggerStudentRegistrationEmails } from '../lib/emailService.js'
 import { broadcastEvent, createAdminNotification } from '../lib/realtime.js'
@@ -48,7 +49,8 @@ function shape(r) {
     yearOfPassing: r.year_of_passing || '',
     percentage: r.percentage || '',
     purpose: r.purpose || '',
-    course: r.course_name || r.course_interest || '',
+    course: r.course_name || r.course_interest || r.placement_target_role || '',
+    placementTargetRole: r.placement_target_role || '',
     currentStatus: r.current_status || '',
     experienceYears: r.experience_years || '',
     companyName: r.company_name || '',
@@ -144,6 +146,7 @@ router.put('/:id', async (req, res) => {
 // Converts an enquiry into a full student, enrollment, fee record, and optional initial receipt.
 router.post('/:id/approve-admit', async (req, res) => {
   await ensureEnquirySchema()
+  await ensureTrainingPlacementSchema()
   const dbId = Number((req.params.id || '').replace('ENQ-', ''))
   if (!dbId) throw new HttpError(400, 'Invalid enquiry ID', 'INVALID_ID')
 
@@ -158,6 +161,7 @@ router.post('/:id/approve-admit', async (req, res) => {
       throw new HttpError(409, 'This enquiry has already been approved and admitted.', 'ALREADY_APPROVED')
     }
 
+    const purpose = (b.purpose || eq.purpose || 'TRAINING').toString().toUpperCase() === 'PLACEMENT' ? 'PLACEMENT' : 'TRAINING'
     const fullName = (b.name || eq.name || '').trim()
     const phone = (b.phone || eq.phone || '').trim()
     const email = (b.email || eq.email || '').trim().toLowerCase()
@@ -165,14 +169,22 @@ router.post('/:id/approve-admit', async (req, res) => {
     const address = (b.address || eq.address || '').trim()
     const paymentDate = b.paymentDate || kolkataToday()
     const totalFee = Math.max(0, Number(b.totalFee || 0))
+    const discount = Math.max(0, Number(b.discount || 0))
+    const netFee = Math.max(0, totalFee - discount)
     const initialPaid = Math.max(0, Number(b.initialPaid || 0))
     const paymentMethod = (b.paymentMethod || 'cash').toLowerCase().replace(/\s+/g, '_')
 
-    if (!fullName || !phone || !email || !b.course || !b.batch || totalFee <= 0) {
-      throw new HttpError(400, 'Student details, course, batch, and total fee are required.', 'VALIDATION_ERROR')
+    if (!fullName || !phone || !email || totalFee <= 0) {
+      throw new HttpError(400, 'Student details and total fee are required.', 'VALIDATION_ERROR')
     }
-    if (initialPaid > totalFee) {
-      throw new HttpError(400, 'Initial paid amount cannot exceed total course fee.', 'INVALID_AMOUNT')
+    if (purpose === 'TRAINING' && (!b.course || !b.batch)) {
+      throw new HttpError(400, 'Course and batch are required for Training admission.', 'VALIDATION_ERROR')
+    }
+    if (purpose === 'PLACEMENT' && !(b.placementRole || eq.placement_target_role || eq.course_interest)) {
+      throw new HttpError(400, 'Placement Requirement / Target Job Role is required.', 'VALIDATION_ERROR')
+    }
+    if (initialPaid > netFee) {
+      throw new HttpError(400, 'Amount received cannot exceed net payable fee.', 'INVALID_AMOUNT')
     }
 
     // Prevent duplicate student creation
@@ -184,20 +196,24 @@ router.post('/:id/approve-admit', async (req, res) => {
       throw new HttpError(409, `Student already exists (${dupStudent.student_no}) with this email or mobile.`, 'DUPLICATE_STUDENT')
     }
 
-    const course = (await client.query(
-      `SELECT id FROM courses WHERE name = $1 AND deleted_at IS NULL LIMIT 1`,
-      [b.course],
-    )).rows[0]
-    if (!course) throw new HttpError(400, `Course "${b.course}" not found`, 'INVALID_COURSE')
+    let course = null
+    let batch = null
+    if (purpose === 'TRAINING') {
+      course = (await client.query(
+        `SELECT id FROM courses WHERE name = $1 AND deleted_at IS NULL LIMIT 1`,
+        [b.course],
+      )).rows[0]
+      if (!course) throw new HttpError(400, `Course "${b.course}" not found`, 'INVALID_COURSE')
 
-    const batch = (await client.query(
-      `SELECT id FROM batches WHERE name = $1 AND course_id = $2 LIMIT 1`,
-      [b.batch, course.id],
-    )).rows[0] ?? (await client.query(
-      `SELECT id FROM batches WHERE name = $1 LIMIT 1`,
-      [b.batch],
-    )).rows[0]
-    if (!batch) throw new HttpError(400, `Batch "${b.batch}" not found`, 'INVALID_BATCH')
+      batch = (await client.query(
+        `SELECT id FROM batches WHERE name = $1 AND course_id = $2 LIMIT 1`,
+        [b.batch, course.id],
+      )).rows[0] ?? (await client.query(
+        `SELECT id FROM batches WHERE name = $1 LIMIT 1`,
+        [b.batch],
+      )).rows[0]
+      if (!batch) throw new HttpError(400, `Batch "${b.batch}" not found`, 'INVALID_BATCH')
+    }
 
     // Create/reuse user account for student
     await client.query(
@@ -234,14 +250,27 @@ router.post('/:id/approve-admit', async (req, res) => {
     const parts = fullName.split(/\s+/)
     const firstName = parts[0] || fullName
     const lastName = parts.slice(1).join(' ') || null
+    const placementRole = purpose === 'PLACEMENT' ? (b.placementRole || eq.placement_target_role || eq.course_interest || '').trim() : null
+    const referenceNo = (b.referenceNo || '').trim() || null
+    const adminNotes = (b.adminNotes || '').trim() || 'Initial admission payment'
+
+    let assignedTrainerId = b.assignedTrainerId ? Number(b.assignedTrainerId) : null;
+    let assignedTrainerName = b.assignedTrainer || null;
+    if (assignedTrainerId && !assignedTrainerName) {
+      const tr = (await client.query(`SELECT name FROM staff WHERE id = $1 AND deleted_at IS NULL`, [assignedTrainerId])).rows[0];
+      if (tr) assignedTrainerName = tr.name;
+    }
 
     const sRow = (await client.query(`
       INSERT INTO students (
         student_no, user_id, first_name, last_name, date_of_birth, gender,
         phone, whatsapp, email, address, parent_name, parent_phone,
-        photo_url, admission_date, status
+        photo_url, admission_date, status, purpose, program_type,
+        qualification, department, institution, year_of_passing, percentage,
+        experience_years, company_name, assigned_trainer_id, assigned_trainer, training_status,
+        placement_role, placement_target_role, placement_status
       )
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'active')
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'active',$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
       RETURNING id
     `, [
       studentNo, userId, firstName, lastName,
@@ -250,80 +279,128 @@ router.post('/:id/approve-admit', async (req, res) => {
       eq.father_name || '—', eq.alt_phone || phone,
       eq.photo_url || null,
       paymentDate,
+      purpose, purpose,
+      eq.qualification || null, eq.department || null, eq.institution || null,
+      eq.year_of_passing || null, eq.percentage || null,
+      eq.experience_years || null, eq.company_name || null,
+      assignedTrainerId, assignedTrainerName, 'Ongoing',
+      placementRole, placementRole, purpose === 'PLACEMENT' ? 'In Progress' : 'Active',
     ])).rows[0]
 
-    // Create enrollment
-    const eRow = (await client.query(`
-      INSERT INTO enrollments (student_id, course_id, batch_id, enrolled_on, total_fee, discount_amount, status)
-      VALUES ($1,$2,$3,$4,$5,0,'active')
-      RETURNING id
-    `, [sRow.id, course.id, batch.id, paymentDate, totalFee])).rows[0]
-
-    // Create installment (due 14 days after initial payment if pending remains)
-    const nextDueDate = initialPaid < totalFee ? addDays(paymentDate, 14) : paymentDate
-    const instStatus = initialPaid >= totalFee ? 'paid' : initialPaid > 0 ? 'partial' : 'pending'
-    const instRow = (await client.query(`
-      INSERT INTO student_fee_installments (enrollment_id, installment_no, due_date, amount_due, amount_paid, status)
-      VALUES ($1, 1, $2, $3, $4, $5)
-      RETURNING id
-    `, [eRow.id, nextDueDate, totalFee, initialPaid, instStatus])).rows[0]
-
+    const nextDueDate = initialPaid < netFee ? addDays(paymentDate, 14) : paymentDate
+    const instStatus = initialPaid >= netFee ? 'paid' : initialPaid > 0 ? 'partial' : 'pending'
+    let feeId = null
     let receiptNo = null
     let initialPaymentId = null
-    if (initialPaid > 0) {
-      const payRow = (await client.query(`
-        INSERT INTO payments (student_id, payment_date, amount, method, remarks, status)
-        VALUES ($1,$2,$3,$4,'Initial admission payment','completed')
+
+    if (purpose === 'TRAINING') {
+      const eRow = (await client.query(`
+        INSERT INTO enrollments (student_id, course_id, batch_id, enrolled_on, total_fee, discount_amount, status)
+        VALUES ($1,$2,$3,$4,$5,$6,'active')
         RETURNING id
-      `, [sRow.id, paymentDate, initialPaid, paymentMethod])).rows[0]
-      initialPaymentId = payRow.id
+      `, [sRow.id, course?.id ?? null, batch?.id ?? null, paymentDate, totalFee, discount])).rows[0]
+      feeId = `FEE-${eRow.id}`
 
-      await client.query(
-        `INSERT INTO payment_allocations (payment_id, installment_id, amount) VALUES ($1,$2,$3)`,
-        [payRow.id, instRow.id, initialPaid],
-      )
+      const instRow = (await client.query(`
+        INSERT INTO student_fee_installments (enrollment_id, installment_no, due_date, amount_due, amount_paid, status)
+        VALUES ($1, 1, $2, $3, $4, $5)
+        RETURNING id
+      `, [eRow.id, nextDueDate, netFee, initialPaid, instStatus])).rows[0]
 
-      const rcpSeq = (await client.query(
-        `INSERT INTO document_sequences (prefix, year, next_value)
-         VALUES ('RCP', $1, 1)
-         ON CONFLICT (prefix, year) DO UPDATE SET next_value = document_sequences.next_value + 1, updated_at = NOW()
-         RETURNING next_value`,
-        [year],
-      )).rows[0]
-      receiptNo = `RCP-${year}-${rcpSeq.next_value.toString().padStart(6, '0')}`
-      await client.query(
-        `INSERT INTO receipts (receipt_no, payment_id, student_id, amount, status) VALUES ($1,$2,$3,$4,'issued')`,
-        [receiptNo, payRow.id, sRow.id, initialPaid],
-      )
+      if (initialPaid > 0) {
+        const payRow = (await client.query(`
+          INSERT INTO payments (student_id, payment_date, amount, method, reference_no, remarks, received_by, status)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,'completed')
+          RETURNING id
+        `, [sRow.id, paymentDate, initialPaid, paymentMethod, referenceNo, adminNotes, req.user?.id ?? null])).rows[0]
+        initialPaymentId = payRow.id
+
+        await client.query(
+          `INSERT INTO payment_allocations (payment_id, installment_id, amount) VALUES ($1,$2,$3)`,
+          [payRow.id, instRow.id, initialPaid],
+        )
+
+        const rcpSeq = (await client.query(
+          `INSERT INTO document_sequences (prefix, year, next_value)
+           VALUES ('RCP', $1, 1)
+           ON CONFLICT (prefix, year) DO UPDATE SET next_value = document_sequences.next_value + 1, updated_at = NOW()
+           RETURNING next_value`,
+          [year],
+        )).rows[0]
+        receiptNo = `RCP-${year}-${rcpSeq.next_value.toString().padStart(6, '0')}`
+        await client.query(
+          `INSERT INTO receipts (receipt_no, payment_id, student_id, amount, status) VALUES ($1,$2,$3,$4,'issued')`,
+          [receiptNo, payRow.id, sRow.id, initialPaid],
+        )
+      }
+
+      await syncEnrollmentInvoice(client, eRow.id)
+    } else {
+      // PLACEMENT: dedicated placement_fee_accounts row (no Training enrollment / fake course)
+      const pfaRow = (await client.query(`
+        INSERT INTO placement_fee_accounts (student_id, total_fee, discount_amount, amount_paid, due_date, status, notes)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)
+        RETURNING id
+      `, [sRow.id, totalFee, discount, initialPaid, nextDueDate, instStatus, adminNotes])).rows[0]
+      feeId = `PFEE-${pfaRow.id}`
+
+      if (initialPaid > 0) {
+        const payRow = (await client.query(`
+          INSERT INTO payments (student_id, placement_account_id, payment_date, amount, method, reference_no, remarks, received_by, status)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'completed')
+          RETURNING id
+        `, [sRow.id, pfaRow.id, paymentDate, initialPaid, paymentMethod, referenceNo, adminNotes, req.user?.id ?? null])).rows[0]
+        initialPaymentId = payRow.id
+
+        const rcpSeq = (await client.query(
+          `INSERT INTO document_sequences (prefix, year, next_value)
+           VALUES ('RCP', $1, 1)
+           ON CONFLICT (prefix, year) DO UPDATE SET next_value = document_sequences.next_value + 1, updated_at = NOW()
+           RETURNING next_value`,
+          [year],
+        )).rows[0]
+        receiptNo = `RCP-${year}-${rcpSeq.next_value.toString().padStart(6, '0')}`
+        await client.query(
+          `INSERT INTO receipts (receipt_no, payment_id, student_id, amount, status) VALUES ($1,$2,$3,$4,'issued')`,
+          [receiptNo, payRow.id, sRow.id, initialPaid],
+        )
+      }
     }
 
-    // Mark enquiry approved and link to student (preserve history)
+    // Mark enquiry converted and link to student (preserve history + audit trail)
     await client.query(
-      `UPDATE enquiries SET status = 'approved', converted_student_id = $1, course_id = $2 WHERE id = $3`,
-      [sRow.id, course.id, dbId],
+      `UPDATE enquiries
+          SET status = 'converted',
+              purpose = $5,
+              converted_student_id = $1,
+              course_id = COALESCE($2, course_id),
+              approved_by = $3,
+              converted_at = NOW()
+        WHERE id = $4`,
+      [sRow.id, course?.id ?? null, req.user?.id ?? null, dbId, purpose],
     )
 
-    await syncEnrollmentInvoice(client, eRow.id)
-
     await client.query('COMMIT')
+    const courseLabel = purpose === 'PLACEMENT' ? placementRole : b.course
     triggerStudentRegistrationEmails({
       studentId: studentNo,
       name: fullName,
       phone,
       email,
-      course: b.course,
-      batch: b.batch,
+      purpose,
+      course: courseLabel,
+      batch: b.batch || '',
       admissionDate: paymentDate,
-      totalFee,
+      totalFee: netFee,
       paid: initialPaid,
-      pending: Math.max(0, totalFee - initialPaid),
+      pending: Math.max(0, netFee - initialPaid),
       initialPaymentId,
     })
     void createAdminNotification({
       type: 'system',
-      title: 'New Student Registered',
-      body: `${fullName} (${studentNo}) admitted to ${b.course}`,
-      link: `/students/${studentNo}`,
+      title: purpose === 'PLACEMENT' ? 'New Placement Student Registered' : 'New Training Student Registered',
+      body: `${fullName} (${studentNo}) – ${courseLabel}`,
+      link: purpose === 'PLACEMENT' ? '/placement-students' : `/students/${studentNo}`,
     })
     if (initialPaid > 0) {
       void createAdminNotification({
@@ -333,14 +410,15 @@ router.post('/:id/approve-admit', async (req, res) => {
         link: '/fees',
       })
     }
-    broadcastEvent('enquiry_updated', { id: `ENQ-${dbId}`, status: 'Approved' })
-    broadcastEvent('student_created', { id: studentNo })
+    broadcastEvent('enquiry_updated', { id: `ENQ-${dbId}`, status: 'Converted' })
+    broadcastEvent('student_created', { id: studentNo, purpose })
     res.status(201).json({
       ok: true,
       studentId: studentNo,
-      feeId: `FEE-${eRow.id}`,
+      purpose,
+      feeId,
       receiptNo,
-      pendingAmount: Math.max(0, totalFee - initialPaid),
+      pendingAmount: Math.max(0, netFee - initialPaid),
     })
   } catch (err) {
     await client.query('ROLLBACK')

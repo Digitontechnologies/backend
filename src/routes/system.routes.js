@@ -4,7 +4,7 @@ import { configProblems, env } from '../config/env.js'
 import { HttpError } from '../middleware/errorHandler.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
 import { getAppSettings, saveAppSettings } from '../lib/settings.js'
-import { ensureEmailLogsTable } from '../lib/emailService.js'
+import { ensureEmailLogsTable, sendEmail, verifySmtpConnection } from '../lib/emailService.js'
 
 const router = Router()
 
@@ -64,6 +64,28 @@ router.get('/email-logs', requireAuth, requireRole('admin'), async (_req, res) =
       LIMIT 100`,
   )
   res.json(rows)
+})
+
+// GET /api/email-verify — verify cPanel SMTP connection (admin only, never exposes password)
+router.get('/email-verify', requireAuth, requireRole('admin'), async (_req, res) => {
+  const result = await verifySmtpConnection()
+  res.status(result.ok ? 200 : 503).json(result)
+})
+
+// POST /api/email-test — send a test email via cPanel SMTP (admin only)
+router.post('/email-test', requireAuth, requireRole('admin'), async (req, res) => {
+  const to = String(req.body?.to || env.adminNotificationEmail || '').trim()
+  if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+    throw new HttpError(400, 'Valid recipient email address is required.', 'INVALID_EMAIL')
+  }
+  const result = await sendEmail({
+    eventKey: `smtp_test:${Date.now()}`,
+    emailType: 'smtp_test',
+    to,
+    subject: 'Digiton Technologies — cPanel SMTP Test Email',
+    html: `<p>This is a test email from <strong>Institute Pro</strong> confirming cPanel SMTP delivery via <code>${env.smtpHost}:${env.smtpPort}</code>.</p>`,
+  })
+  res.status(result.ok ? 200 : 502).json(result)
 })
 
 export default router

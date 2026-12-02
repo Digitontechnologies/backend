@@ -61,6 +61,8 @@ router.get('/detail/:id', async (req, res) => {
              p.remarks,
              r.receipt_no,
              s.student_no,
+             s.program_type,
+             COALESCE(NULLIF(TRIM(s.placement_target_role), ''), NULLIF(TRIM(s.placement_role), ''), '') AS placement_role,
              TRIM(COALESCE(s.first_name,'') || ' ' || COALESCE(s.last_name,'')) AS student_name
         FROM payments p
         JOIN students s ON s.id = p.student_id
@@ -120,12 +122,19 @@ router.get('/detail/:id', async (req, res) => {
 
     await client.query('COMMIT')
 
+    const isPlacement = (p.program_type || '').toUpperCase() === 'PLACEMENT'
     const totalCourseFee = Math.max(0, Number(enrollRow?.total_fee ?? 0) - Number(enrollRow?.discount_amount ?? 0))
     const previousPaidAmount = Number(prevRow?.prev_paid ?? 0)
     const currentPaymentAmount = Number(p.amount)
     const totalPaidTillDate = previousPaidAmount + currentPaymentAmount
     const remainingPendingBalance = Math.max(0, totalCourseFee - totalPaidTillDate)
-    const paymentStatus = remainingPendingBalance === 0 ? 'Paid' : totalPaidTillDate > 0 ? 'Partially Paid' : 'Pending'
+    const paymentStatus = isPlacement
+      ? 'Paid'
+      : remainingPendingBalance === 0
+        ? 'Paid'
+        : totalPaidTillDate > 0
+          ? 'Partially Paid'
+          : 'Pending'
     const settings = await getAppSettings()
 
     res.json({
@@ -133,10 +142,11 @@ router.get('/detail/:id', async (req, res) => {
       paymentId: `PAY-${p.payment_id}`,
       paymentDate: p.payment_date?.toISOString?.().slice(0, 10) ?? String(p.payment_date || '').slice(0, 10),
       branchName: settings.branchName,
+      programType: isPlacement ? 'PLACEMENT' : 'TRAINING',
       studentName: p.student_name ?? '',
       studentId: p.student_no ?? '',
-      courseName: enrollRow?.course_name ?? '—',
-      batchName: enrollRow?.batch_name ?? '—',
+      courseName: isPlacement ? (p.placement_role || 'Placement Program') : (enrollRow?.course_name ?? '—'),
+      batchName: isPlacement ? 'Placement' : (enrollRow?.batch_name ?? '—'),
       totalCourseFee,
       previousPaidAmount,
       currentPaymentAmount,

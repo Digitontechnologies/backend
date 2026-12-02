@@ -31,6 +31,7 @@ router.get('/students', async (req, res) => {
       LEFT JOIN student_attendance sa ON sa.student_id = s.id AND sa.batch_id = b.id
                                      AND sa.attendance_date = $${params.length + 1}
      WHERE s.deleted_at IS NULL
+       AND COALESCE(s.purpose, 'TRAINING') = 'TRAINING'
      ORDER BY s.first_name, s.last_name
   `, [...params, targetDate])
 
