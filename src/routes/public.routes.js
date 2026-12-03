@@ -4,6 +4,7 @@ import { HttpError } from '../middleware/errorHandler.js'
 import { kolkataToday } from '../lib/autoInvoices.js'
 import { ensureEnquirySchema } from '../lib/enquirySchema.js'
 import { ensureTrainingPlacementSchema } from '../lib/trainingPlacementSchema.js'
+import { ensureStaffSchema, sanitizeStaffDocs, sanitizeWorkExperiences } from '../lib/staffSchema.js'
 import { triggerEnquiryEmails, triggerInterviewScheduledEmail } from '../lib/emailService.js'
 import { broadcastEvent, createAdminNotification } from '../lib/realtime.js'
 
@@ -537,6 +538,111 @@ router.post('/interviews', async (req, res) => {
   } finally {
     client.release()
   }
+})
+
+// POST /api/public/staff-applications — public external staff registration form
+router.post('/staff-applications', async (req, res) => {
+  await ensureStaffSchema()
+  const b = req.body || {}
+  const fullName = clean(b.name, 160)
+  const email = clean(b.email, 190).toLowerCase()
+  const phone = clean(b.phone, 30)
+  const dob = clean(b.dob, 20)
+  const gender = clean(b.gender, 20).toLowerCase()
+  const address = clean(b.address, 500)
+  const photo = typeof b.photo === 'string' && b.photo.startsWith('data:image/') ? b.photo : null
+  const qualification = clean(b.qualification, 150)
+  const institution = clean(b.institution, 190)
+  const yearOfPassing = clean(b.yearOfPassing, 20)
+  const percentage = clean(b.percentage, 30)
+  const hasExperience = Boolean(b.hasExperience)
+  let workExperiences = hasExperience ? sanitizeWorkExperiences(b.experiences) : []
+  if (hasExperience && workExperiences.length === 0 && (b.previousCompany || b.previousRole || b.joiningDate || b.relievingDate)) {
+    workExperiences = sanitizeWorkExperiences([{
+      company: b.previousCompany,
+      role: b.previousRole,
+      joiningDate: b.joiningDate,
+      relievingDate: b.relievingDate,
+    }])
+  }
+  const experienceYears = hasExperience
+    ? workExperiences.map((x) => `${x.joiningDate} to ${x.relievingDate}`).filter(Boolean).join(', ')
+    : '0'
+  const previousCompany = hasExperience ? workExperiences.map((x) => x.company).filter(Boolean).join(', ') : ''
+  const previousRole = hasExperience ? workExperiences.map((x) => x.role).filter(Boolean).join(', ') : ''
+  const specialization = clean(b.specialization, 150)
+  const emergencyContactName = clean(b.emergencyContactName, 150)
+  const emergencyContactPhone = clean(b.emergencyContactPhone, 30)
+  const bankName = clean(b.bankName, 150)
+  const bankAccountNo = clean(b.bankAccountNo, 60)
+  const bankIfsc = clean(b.bankIfsc, 30).toUpperCase()
+  const panNumber = clean(b.panNumber, 30).toUpperCase()
+  const aadhaarNumber = clean(b.aadhaarNumber, 30)
+  const documents = sanitizeStaffDocs(b.documents)
+
+  if (!fullName || !email || !phone || !dob || !gender || !address || !qualification) {
+    throw new HttpError(400, 'Please fill in all required personal and educational details.', 'VALIDATION_ERROR')
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpError(400, 'Please enter a valid email address.', 'INVALID_EMAIL')
+  }
+  if (phone.replace(/\D/g, '').length < 10) {
+    throw new HttpError(400, 'Please enter a valid 10-digit mobile number.', 'INVALID_PHONE')
+  }
+  if (hasExperience && (workExperiences.length === 0 || workExperiences.some((x) => !x.company || !x.role || !x.joiningDate || !x.relievingDate))) {
+    throw new HttpError(400, 'Please enter company name, role, joining date, and relieving date for each work experience entry.', 'VALIDATION_ERROR')
+  }
+  if (hasExperience && workExperiences.some((x) => x.relievingDate < x.joiningDate)) {
+    throw new HttpError(400, 'Relieving date cannot be earlier than joining date.', 'VALIDATION_ERROR')
+  }
+  if (!documents.resume || !documents.aadhaarDoc || !documents.panDoc || !documents.schoolCert || !documents.collegeCert) {
+    throw new HttpError(
+      400,
+      'Please upload all mandatory documents: Resume, Aadhaar Card, PAN Card, Schooling Certificate, and College Certificate.',
+      'VALIDATION_ERROR',
+    )
+  }
+
+  const year = new Date().getFullYear()
+  const seqRow = (await query(
+    `INSERT INTO document_sequences (prefix, year, next_value)
+     VALUES ('STFA', $1, 1)
+     ON CONFLICT (prefix, year) DO UPDATE SET next_value = document_sequences.next_value + 1, updated_at = NOW()
+     RETURNING next_value`,
+    [year],
+  ))[0]
+  const applicationNo = `STFA-${year}-${seqRow.next_value.toString().padStart(4, '0')}`
+
+  await query(`
+    INSERT INTO staff_applications (
+      application_no, full_name, email, phone, date_of_birth, gender, address, photo_url,
+      qualification, institution, year_of_passing, percentage,
+      has_experience, experience_years, previous_company, previous_role, specialization,
+      emergency_contact_name, emergency_contact_phone,
+      bank_name, bank_account_no, bank_ifsc, pan_number, aadhaar_number, documents, work_experiences, status
+    )
+    VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26::jsonb,'pending')
+  `, [
+    applicationNo, fullName, email, phone, dob, gender, address, photo,
+    qualification, institution || null, yearOfPassing || null, percentage || null,
+    hasExperience, experienceYears.slice(0, 30) || null, previousCompany.slice(0, 190) || null, previousRole.slice(0, 150) || null, specialization || null,
+    emergencyContactName || null, emergencyContactPhone || null,
+    bankName || null, bankAccountNo || null, bankIfsc || null, panNumber || null, aadhaarNumber || null,
+    JSON.stringify(documents), JSON.stringify(workExperiences),
+  ])
+
+  void createAdminNotification({
+    type: 'system',
+    title: 'New Staff Application',
+    body: `${fullName} (${applicationNo}) submitted staff registration`,
+    link: '/staff',
+  })
+  broadcastEvent('staff_application_created', { id: applicationNo, name: fullName })
+
+  res.status(201).json({
+    id: applicationNo,
+    message: 'Staff details submitted successfully. Admin will review and complete onboarding.',
+  })
 })
 
 export default router
