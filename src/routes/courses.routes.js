@@ -59,7 +59,12 @@ router.get('/:id', async (req, res) => {
 
 router.post('/', async (req, res) => {
   const b = req.body
-  const code = (b.name || 'CRS').replace(/\s+/g, '-').toUpperCase().slice(0, 20) || 'CRS'
+  const baseCode = (b.name || 'CRS').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').toUpperCase().slice(0, 16) || 'CRS'
+  let code = baseCode
+  const existing = await query(`SELECT 1 FROM courses WHERE code = $1`, [code])
+  if (existing.length) {
+    code = `${baseCode}-${Date.now().toString(36).slice(-3).toUpperCase()}`
+  }
   const durMatch = (b.duration || '').match(/(\d+)/)
   const durMonths = durMatch ? Number(durMatch[1]) : 3
   const instructorId = await resolveInstructorId(b.instructor)

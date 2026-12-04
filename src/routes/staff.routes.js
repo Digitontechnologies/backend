@@ -7,6 +7,14 @@ import { ensureStaffSchema, sanitizeStaffDocs, sanitizeWorkExperiences } from '.
 
 const router = Router()
 const titleCase = (s) => s ? s.charAt(0).toUpperCase() + s.slice(1) : s
+const formatDesignation = (d) =>
+  (d || '')
+    .replace(/_/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => (w.toLowerCase() === 'hr' ? 'HR' : titleCase(w.toLowerCase())))
+    .join(' ')
 
 function mapDesignationToRole(designation) {
   const d = (designation || '').toLowerCase()
@@ -22,7 +30,7 @@ function shape(r) {
     name: [r.first_name, r.last_name].filter(Boolean).join(' '),
     email: r.email,
     phone: r.phone,
-    role: titleCase(r.designation?.replace('_', ' ')),
+    role: formatDesignation(r.designation),
     department: titleCase(r.department),
     salary: Number(r.monthly_salary),
     joinDate: r.join_date?.toISOString?.().slice(0, 10) ?? String(r.join_date || '').slice(0, 10),

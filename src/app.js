@@ -37,12 +37,24 @@ function protectWrites(...roles) {
   }
 }
 
+const BUILTIN_CORS_ORIGINS = [
+  'https://portal.digitontechnologies.com',
+  'https://student-frontend-rouge.vercel.app',
+]
+
 // CORS: only the listed frontend origins may call the API from a browser.
 app.use(
   cors({
     origin(origin, cb) {
       // No Origin header = curl/Postman/server-to-server, which is fine.
-      if (!origin || env.corsOrigins.includes('*') || env.corsOrigins.includes(origin)) return cb(null, true)
+      if (
+        !origin ||
+        env.corsOrigins.includes('*') ||
+        env.corsOrigins.includes(origin) ||
+        BUILTIN_CORS_ORIGINS.includes(origin)
+      ) {
+        return cb(null, true)
+      }
       cb(new HttpError(403, `Origin ${origin} is not allowed by CORS`, 'CORS_BLOCKED'))
     },
   }),
@@ -55,21 +67,21 @@ app.use('/api/auth', authRoutes)
 app.use('/api/public', publicRoutes)
 
 // ── Protected business API routes (JWT + RBAC + Audit logging) ────────────────
-app.use('/api/students',      requireAuth, auditMutations('student'),      studentRoutes)
-app.use('/api/staff',         requireAuth, protectWrites('admin'),         auditMutations('staff'),        staffRoutes)
-app.use('/api/courses',       requireAuth, auditMutations('course'),       courseRoutes)
-app.use('/api/batches',       requireAuth, auditMutations('batch'),        batchRoutes)
-app.use('/api/fees',          requireAuth, protectWrites('admin', 'accountant'), auditMutations('fee'),    feeRoutes)
-app.use('/api/invoices',      requireAuth, protectWrites('admin', 'accountant'), auditMutations('invoice'), invoiceRoutes)
-app.use('/api/receipts',      requireAuth, protectWrites('admin', 'accountant'), auditMutations('receipt'), receiptRoutes)
-app.use('/api/expenses',      requireAuth, protectWrites('admin', 'accountant'), auditMutations('expense'), expenseRoutes)
-app.use('/api/examinations',  requireAuth, auditMutations('examination'),  examRoutes)
-app.use('/api/certificates',  requireAuth, auditMutations('certificate'),  certificateRoutes)
-app.use('/api/enquiries',     requireAuth, auditMutations('enquiry'),      enquiryRoutes)
+app.use('/api/students', requireAuth, auditMutations('student'), studentRoutes)
+app.use('/api/staff', requireAuth, protectWrites('admin'), auditMutations('staff'), staffRoutes)
+app.use('/api/courses', requireAuth, auditMutations('course'), courseRoutes)
+app.use('/api/batches', requireAuth, auditMutations('batch'), batchRoutes)
+app.use('/api/fees', requireAuth, protectWrites('admin', 'accountant'), auditMutations('fee'), feeRoutes)
+app.use('/api/invoices', requireAuth, protectWrites('admin', 'accountant'), auditMutations('invoice'), invoiceRoutes)
+app.use('/api/receipts', requireAuth, protectWrites('admin', 'accountant'), auditMutations('receipt'), receiptRoutes)
+app.use('/api/expenses', requireAuth, protectWrites('admin', 'accountant'), auditMutations('expense'), expenseRoutes)
+app.use('/api/examinations', requireAuth, auditMutations('examination'), examRoutes)
+app.use('/api/certificates', requireAuth, auditMutations('certificate'), certificateRoutes)
+app.use('/api/enquiries', requireAuth, auditMutations('enquiry'), enquiryRoutes)
 app.use('/api/notifications', requireAuth, notificationRoutes)
-app.use('/api/attendance',    requireAuth, auditMutations('attendance'),   attendanceRoutes)
-app.use('/api/dashboard',     requireAuth, dashboardRoutes)
-app.use('/api/interviews',    requireAuth, auditMutations('interview'),    interviewRoutes)
+app.use('/api/attendance', requireAuth, auditMutations('attendance'), attendanceRoutes)
+app.use('/api/dashboard', requireAuth, dashboardRoutes)
+app.use('/api/interviews', requireAuth, auditMutations('interview'), interviewRoutes)
 
 app.use(notFound)
 app.use(errorHandler)
