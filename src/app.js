@@ -39,7 +39,6 @@ function protectWrites(...roles) {
 
 const BUILTIN_CORS_ORIGINS = [
   'https://portal.digitontechnologies.com',
-  'https://student-frontend-rouge.vercel.app',
 ]
 
 // CORS: only the listed frontend origins may call the API from a browser.
